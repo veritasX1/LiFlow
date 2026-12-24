@@ -1,0 +1,58 @@
+window.liflow { background: #1e1e20; font-family: Inter, "Ubuntu Sans", sans-serif; }
+.liflow headerbar { background: #2a2a2d; box-shadow: none; border-bottom: 1px solid rgba(0,0,0,0.5); }
+.buehne { background: #161617; }
+.leiste { background: #2a2a2d; padding: 5px 12px; border-top: 1px solid rgba(0,0,0,0.5); border-bottom: 1px solid rgba(0,0,0,0.5); }
+.zeitachse { background: #1e1e20; }
+.inspektor { background: #242427; border-left: 1px solid rgba(0,0,0,0.5); }
+.inspektor .kopf { font-weight: 600; font-size: 13px; }
+.inspektor label { font-size: 13px; }
+.inspektor textview, .inspektor textview text { background: rgba(255,255,255,0.08); border-radius: 8px; }
+.uhr { background: #0b1426; border-radius: 6px; padding: 2px 12px; }
+.dauertext { font-size: 12px; color: rgba(255,255,255,0.7); font-feature-settings: "tnum"; }
+.werkzeug { padding: 4px 9px; min-height: 26px; border-radius: 7px; font-size: 13px; }
+.aufnahmeknopf { min-width: 76px; min-height: 76px; border-radius: 999px; padding: 0; background: #ff3b30; border: 4px solid rgba(255,255,255,0.9); box-shadow: 0 0 0 3px #ff3b30; }
+.aufnahmeknopf:hover { background: #ff5147; }
+.countdown { font-size: 150px; font-weight: 700; font-feature-settings: "tnum"; }
+.titelzeile { font-size: 22px; font-weight: 700; }
+.leise { color: rgba(255,255,255,0.6); }
+.klein { font-size: 12px; }
+.kachel { padding: 6px; font-weight: 400; border-radius: 12px; }
+.kachel overlay { border-radius: 8px; background: rgba(255,255,255,0.07); }
+.dauer { background: rgba(0,0,0,0.6); border-radius: 5px; padding: 1px 5px; font-size: 11px; font-weight: 600; }
+.thema { padding: 3px 14px; min-height: 26px; font-size: 13px; }
+window.bereich { background: #000; }
+.bereichsleiste { background: rgba(40,40,42,0.92); border-radius: 999px; padding: 8px; }
+.clipfarbe { min-width: 18px; min-height: 18px; padding: 0; border-radius: 999px; border: 2px solid transparent; }
+.clipfarbe:checked { border-color: #fff; }
+.clipfarbe.f458ff0 { background: #458ff0; }
+.clipfarbe.fbf1ad9 { background: #bf1ad9; }
+.clipfarbe.ff0508c { background: #f0508c; }
+.clipfarbe.fe5484d { background: #e5484d; }
+.clipfarbe.ff5800d { background: #f5800d; }
+.clipfarbe.ff2c811 { background: #f2c811; }
+.clipfarbe.f3fc62b { background: #3fc62b; }
+.clipfarbe.f8f919e { background: #8f919e; }
+.reiter button, .reiter toggle { padding: 4px 7px; min-height: 24px; min-width: 20px; }
+.inspektor scale { padding: 2px 6px; min-height: 18px; }
+.feld { min-height: 24px; padding: 0 6px; font-size: 12px; border-radius: 6px; font-feature-settings: "tnum"; }
+.inspektor expander > title { min-height: 26px; }
+.spurkoepfe { background: #242427; border-right: 1px solid rgba(0,0,0,0.5); }
+.spurecke { background: #242427; }
+.spurkopf { background: rgba(255,255,255,0.05); }
+.spurkopf button { min-width: 24px; min-height: 26px; padding: 0; border-radius: 6px; background: none; box-shadow: none; }
+.spurkopf button:hover { background: rgba(255,255,255,0.1); }
+.spurkopf button:checked { color: #ff9f0a; }
+.spurkopf image { opacity: 0.85; }
+.wahl button, .wahl toggle { padding: 2px 9px; min-height: 22px; font-size: 12px; }
+.mass { font-feature-settings: "tnum"; }
+.schalter, .schalter > button { min-width: 26px; min-height: 24px; padding: 0 5px; border-radius: 6px; background: none; box-shadow: none; font-size: 12px; font-weight: 600; }
+.schalter:hover, .schalter > button:hover { background: rgba(255,255,255,0.1); }
+.schalter:checked { background: @accent_bg_color; color: @accent_fg_color; }
+.schalter arrow { min-width: 0; min-height: 0; -gtk-icon-size: 0; }
+.raute { min-width: 14px; min-height: 22px; padding: 0; border-radius: 5px; background: none; box-shadow: none; -gtk-icon-size: 12px; color: rgba(255,255,255,0.45); }
+.raute:hover { background: rgba(255,255,255,0.1); }
+.raute.bewegt { color: #ffd60a; }
+.eintrag { background: none; box-shadow: none; border-radius: 6px; padding: 1px 10px; min-height: 22px; font-weight: 400; font-size: 13px; }
+.eintrag:hover { background: rgba(255,255,255,0.1); }
+.sprecher { font-size: 14px; font-weight: 600; color: #ff453a; background: rgba(0, 0, 0, 0.65); border-radius: 8px; padding: 4px 12px; }
+.buehne .countdown { color: white; text-shadow: 0 2px 16px rgba(0, 0, 0, 0.8); }

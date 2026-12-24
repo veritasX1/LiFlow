@@ -1,0 +1,4 @@
+# LiFlow: Wer am Rechner angemeldet ist, darf Maus und Trackpad lesen, damit Klicks im Film hervorgehoben werden können.
+# Tastaturen bleiben gesperrt, auch Funkmäuse, die sich zugleich als Tastatur melden.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}!="1", ENV{ID_INPUT_TOUCHPAD}=="1", TAG+="uaccess"

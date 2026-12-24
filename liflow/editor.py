@@ -1,0 +1,1171 @@
+"""Schnittfenster: Vorschau, Einstellungen, Zeitachse."""
+import copy
+import threading
+from pathlib import Path
+
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+from .i18n import tr
+from . import ausgabe, bewegung, einstellungen, umgebung, untertitel
+from .bild import bildkasten, zoom
+from .abspielleiste import Abspielleiste, dauer
+from .inspektor import Inspektor
+from .leinwand import Leinwand
+from .medien import uebernehmen
+from .medienfenster import Einstellungen, Medienfenster
+from .projekt import BILDRATEN, FORMATE, Projekt, wert
+from .spieler import Spieler
+from .spurkoepfe import Spurkoepfe
+from .einsprechen import Einsprechen
+from .zeiger import Zeiger
+from .zeitleiste import Zeitleiste
+
+WERKZEUGE = (("teilen", tr("Teilen"), "edit-cut-symbolic", "T", tr("An der Abspielposition teilen")),
+             ("zoom", tr("Zoom"), "zoom-in-symbolic", "Z", tr("Heranfahren")),
+             ("text", tr("Text"), "insert-text-symbolic", "X", tr("Text einblenden")),
+             ("hinweis", tr("Pfeil"), "document-edit-symbolic", "H", tr("Pfeil zeichnen; Linie, Rechteck und Kreis in der Leiste rechts")),
+             ("fokus", tr("Fokus"), "find-location-symbolic", "F", tr("Umgebung des Zeigers abdunkeln")),
+             ("pixel", tr("Verpixeln"), "view-conceal-symbolic", "P", tr("Bereich unkenntlich machen")),
+             ("medien", tr("Medien"), "folder-pictures-symbolic", "M", tr("Freie Medien oder eigene Dateien einfügen")))
+
+
+class Editor(Adw.ApplicationWindow):
+    def __init__(self, app, ordner):
+        super().__init__(application=app, default_width=1280, default_height=760)
+        self.add_css_class("liflow")
+        self.p = Projekt(ordner)
+        self.zeiger = Zeiger.fuer(self.p)
+        self.auswahl = None                 # ("clip", nr) oder ("effekt", nr)
+        self.rauten = []                    # gewählte Keyframes der Auswahl, als Zeiten in ihrer Quelle
+        self.kurve_offen = False
+        self.mehr = []                      # Nummern weiterer gewählter Clips
+        self.bereich = None                 # (Anfang, Ende) zwischen I und O
+        self.kopiert = None                 # aus Strg+C: ("rauten", {…}) oder ("clips", [Clips], gewählter Clip)
+        self.strecke = None                 # (Nummer, Anfang, Ende) der gerade angelegten Bewegung
+        self.kurve_fuer = None              # zuletzt gewählter Wert im Kurvenabschnitt
+        self.quelle = 0.0                   # Aufnahmezeit an der Abspielposition, None ohne Aufnahme
+        self.letzte_aenderung = None
+        self.spieler = Spieler(self.p, self.knopf_stand)
+        self.takt_nr = self.sprecher = self.meldung = None
+        self.exportiert = False
+        self.leinwand = Leinwand(self)
+        self.zeitleiste = Zeitleiste(self)
+        self.bauen()
+        self.waehle(None)
+        self.geaendert(sichern=False)
+        tasten = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        tasten.connect("key-pressed", self.taste)
+        self.add_controller(tasten)
+        self.connect("close-request", self.schliessen)
+        ablegen = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        ablegen.connect("drop", self.abgelegt)
+        self.add_controller(ablegen)
+
+    # ---- Aufbau ----
+    def bauen(self):
+        kopf = Adw.HeaderBar()
+        neu = Gtk.Button(icon_name="media-record-symbolic", tooltip_text=tr("Neue Aufnahme"))
+        neu.connect("clicked", lambda *_: self.get_application().zeige_start(self))
+        self.zurueck = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text=tr("Widerrufen (Strg+Z)"))
+        self.zurueck.connect("clicked", lambda *_: self.widerrufen())
+        self.vor = Gtk.Button(icon_name="edit-redo-symbolic", tooltip_text=tr("Wiederholen (Umschalt+Strg+Z)"))
+        self.vor.connect("clicked", lambda *_: self.widerrufen(False))
+        for k in (neu, self.zurueck, self.vor):
+            kopf.pack_start(k)
+        self.titel = Gtk.EditableLabel(text=self.p.name, tooltip_text=tr("Zum Umbenennen anklicken"), halign=Gtk.Align.CENTER)
+        self.titel.connect("notify::editing", self.umbenennen)
+        kopf.set_title_widget(self.titel)
+        self.set_title(self.p.name)
+        self.export_knopf = Gtk.Button(label=tr("Exportieren …"), tooltip_text=tr("Strg+E"))
+        self.export_knopf.add_css_class("suggested-action")
+        self.export_knopf.connect("clicked", lambda *_: self.export_dialog())
+        kopf.pack_end(self.export_knopf)
+        k = Gtk.Button(icon_name="emblem-system-symbolic", tooltip_text=tr("Einstellungen"))
+        k.connect("clicked", lambda *_: Einstellungen(lambda: self.geaendert(sichern=False)).present(self))
+        kopf.pack_end(k)
+
+        self.format_knopf = Gtk.MenuButton(icon_name="liflow-zuschneiden-symbolic", tooltip_text=tr("Format des Films zuschneiden"),
+                                           menu_model=self.menue("format", [(tr("Original"), "original"), *((n, n) for n in FORMATE),
+                                                                            (tr("Frei …"), "frei")], self.format_waehlen))
+        kopf.pack_end(self.format_knopf)
+        self.mass_knopf = Gtk.MenuButton(label="100 %", tooltip_text=tr("Größe der Vorschau (Strg+Mausrad)"), menu_model=self.menue(
+            "vorschau", [(tr("Einpassen"), "0"), *((f"{n} %", str(n)) for n in (25, 50, 75, 100, 150, 200))],
+            lambda n: self.leinwand.setze_mass(int(n) / 100 / self.get_scale_factor() if int(n) else None)))
+        self.mass_knopf.add_css_class("mass")
+        kopf.pack_end(self.mass_knopf)
+
+        buehne = Gtk.Overlay(child=self.leinwand)
+        buehne.add_css_class("buehne")
+        for adj, richtung, lage in ((self.leinwand.waag, Gtk.Orientation.HORIZONTAL, {"valign": Gtk.Align.END}),
+                                    (self.leinwand.senk, Gtk.Orientation.VERTICAL, {"halign": Gtk.Align.END})):
+            leiste = Gtk.Scrollbar(adjustment=adj, orientation=richtung, visible=False, **lage)
+            adj.connect("changed", lambda a, l=leiste: l.set_visible(a.get_upper() > a.get_page_size() + 1))
+            buehne.add_overlay(leiste)
+        self.zaehler = Gtk.Label(visible=False, can_target=False, halign=Gtk.Align.CENTER, margin_bottom=14)
+        buehne.add_overlay(self.zaehler)
+        self.schnittleiste = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER, visible=False)      # an der Stelle der Abspielleiste
+        self.schnittleiste.add_css_class("leiste")
+        self.schnittmass = Gtk.Label(width_chars=12)
+        self.schnittleiste.append(self.schnittmass)
+        for text, ja in ((tr("Abbrechen"), False), (tr("Fertig"), True)):
+            k = Gtk.Button(label=text)
+            if ja:
+                k.add_css_class("suggested-action")
+            k.connect("clicked", lambda _k, ja=ja: self.schnitt_ende(ja))
+            self.schnittleiste.append(k)
+        self.inspektor = Inspektor(self)
+        oben = Gtk.Box(vexpand=True)
+        oben.append(buehne)
+        oben.append(self.inspektor)
+
+        self.abspielleiste = Abspielleiste(self)
+        fuss = Gtk.CenterBox()
+        fuss.add_css_class("leiste")
+        links = Gtk.Box(spacing=2)
+        for art, name, bild, taste, hilfe in WERKZEUGE:
+            k = Gtk.Button(child=Adw.ButtonContent(icon_name=bild, label=name), tooltip_text=f"{hilfe} ({taste})")
+            k.add_css_class("flat")
+            k.add_css_class("werkzeug")
+            k.connect("clicked", lambda _k, a=art: self.werkzeug(a))
+            links.append(k)
+        fuss.set_start_widget(links)
+        self.dauer = Gtk.Label()
+        self.dauer.add_css_class("dauertext")
+        fuss.set_center_widget(self.dauer)
+        rechts = Gtk.Box(spacing=6)
+        rechts.append(Gtk.Image(icon_name="zoom-out-symbolic"))
+        self.massstab = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.01)
+        self.massstab.set_size_request(130, -1)
+        self.massstab.set_tooltip_text(tr("Zeitachse vergrößern"))
+        self.massstab.connect("value-changed", lambda *_: self.zeitleiste_groesse())
+        rechts.append(self.massstab)
+        rechts.append(Gtk.Image(icon_name="zoom-in-symbolic"))
+        for name, bild, hilfe in (("miniaturen", "image-x-generic-symbolic", tr("Miniaturbilder in der Zeitachse")),
+                                  ("einrasten", "liflow-magnet-symbolic", tr("Einrasten an Kanten und Abspielposition"))):
+            k = Gtk.ToggleButton(icon_name=bild, tooltip_text=hilfe, active=einstellungen.WERTE[name], valign=Gtk.Align.CENTER)
+            k.update_property([Gtk.AccessibleProperty.LABEL], [hilfe])
+            k.connect("toggled", lambda k, n=name: (einstellungen.setze(n, k.get_active()), self.zeitleiste.queue_draw()))
+            k.add_css_class("schalter")
+            rechts.append(k)
+        self.raten_knopf = Gtk.MenuButton(tooltip_text=tr("Bildrate des Films"), valign=Gtk.Align.CENTER, direction=Gtk.ArrowType.UP, menu_model=self.menue(
+            "bildrate", [(tr("{n} Bilder/s", n=n), str(n)) for n in BILDRATEN], lambda n: self.aendere(self.p.werte, "fps", int(n))))
+        self.raten_knopf.add_css_class("schalter")
+        rechts.append(self.raten_knopf)
+        fuss.set_end_widget(rechts)
+
+        schicht = Gtk.Overlay(child=self.zeitleiste)
+        schicht.add_overlay(self.zeitleiste.kopf)
+        self.rollen = Gtk.ScrolledWindow(child=schicht, height_request=150)
+        self.rollen.add_css_class("zeitachse")
+        self.rollen.get_hadjustment().connect("notify::page-size", lambda *_: GLib.idle_add(self.zeitleiste_groesse))
+        for adj in (self.rollen.get_hadjustment(), self.rollen.get_vadjustment()):
+            adj.connect("value-changed", lambda *_: (self.zeitleiste.queue_draw(), self.zeitleiste.kopf.queue_draw()))
+        unten = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        unten.append(self.abspielleiste)
+        unten.append(self.schnittleiste)
+        self.koepfe = Spurkoepfe(self)
+        achse = Gtk.Box(vexpand=True)
+        achse.append(self.koepfe)
+        achse.append(self.rollen)
+        unten.append(achse)
+        unten.append(fuss)
+        self.rollen.set_hexpand(True)
+        alles = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=oben, end_child=unten, resize_end_child=False,
+                          shrink_start_child=False, shrink_end_child=False)
+        unten.set_size_request(-1, 230)
+        self.teiler = alles
+        alles.add_tick_callback(self.anfangshoehe)
+        self.meldungen = Adw.ToastOverlay(child=alles)
+        ansicht = Adw.ToolbarView(content=self.meldungen)
+        ansicht.add_top_bar(kopf)
+        self.set_content(ansicht)
+        self.beim_schnitt_gesperrt = (self.inspektor, achse, fuss, self.export_knopf, self.zurueck, self.vor, self.format_knopf, self.mass_knopf)
+
+    def menue(self, name, eintraege, tat):
+        """Menü, in dem genau ein Eintrag gewählt ist."""
+        m = Gio.Menu()
+        for titel, wert in eintraege:
+            m.append(titel, f"win.{name}::{wert}")
+        a = Gio.SimpleAction.new_stateful(name, GLib.VariantType("s"), GLib.Variant("s", eintraege[0][1]))
+        a.connect("activate", lambda _a, w: tat(w.get_string()))
+        self.add_action(a)
+        return m
+
+    def zeige_mass(self, m, eingepasst):
+        """Aktuelle Größe der Vorschau in Prozent; 100 % = ein Punkt des Films auf einem Punkt des Bildschirms."""
+        n = round(m * self.get_scale_factor() * 100)
+        self.mass_knopf.set_label(f"{n} %")
+        self.lookup_action("vorschau").set_state(GLib.Variant("s", "0" if eingepasst else str(n)))
+
+    # ---- Format des Films ----
+    vor_schnitt = None
+
+    def format_waehlen(self, name):
+        self.halt()
+        if name == "frei":
+            self.schnitt_beginnen()
+            return
+        self.p.merken()
+        self.p.zuschneiden_roh(None if name == "original" else self.p.format_ausschnitt(name))
+        self.geaendert()
+        self.baue_inspektor()
+
+    def schnitt_beginnen(self):
+        """Ausschnitt frei ziehen. Solange zeigt die Vorschau die ganze Aufnahme; gesichert wird erst am Ende."""
+        self.waehle(None)
+        self.vor_schnitt = self.p.stand()
+        rahmen = list(self.p.ausschnitt())
+        self.p.zuschneiden_roh(None)
+        self.leinwand.setze_mass(None)
+        self.leinwand.setze_schnitt(rahmen)
+        self.schnittleiste.set_visible(True)
+        self.abspielleiste.set_visible(False)
+        for w in self.beim_schnitt_gesperrt:
+            w.set_sensitive(False)
+
+    def schnitt_ende(self, ja):
+        if not self.vor_schnitt:
+            return
+        rahmen, stand = self.leinwand.schnitt, self.vor_schnitt
+        self.vor_schnitt = None
+        self.p._setze(stand)
+        self.leinwand.setze_schnitt(None)
+        self.schnittleiste.set_visible(False)
+        self.abspielleiste.set_visible(True)
+        for w in self.beim_schnitt_gesperrt:
+            w.set_sensitive(True)
+        if ja and rahmen != self.p.ausschnitt():
+            self.p.merken()
+            self.p.zuschneiden_roh(rahmen)
+        self.geaendert()
+        self.baue_inspektor()
+
+    def anfangshoehe(self, *_):
+        """Beim Öffnen so viel Platz, dass möglichst alle Spuren zu sehen sind; danach frei verstellbar."""
+        hoch = self.teiler.get_height()
+        if hoch < 300:
+            return True
+        ziel = int(max(hoch * 0.5, hoch - 112 - self.zeitleiste.spur_y(len(self.p.spuren))))
+        GLib.idle_add(lambda: self.teiler.set_position(ziel) and False)
+        return False
+
+    def zeitleiste_groesse(self):
+        breite = self.rollen.get_hadjustment().get_page_size() or 800
+        z = self.zeitleiste
+        z.sichtbar = breite
+        v = self.massstab.get_value()
+        z.pps = 0 if v == 0 else z.einpassen() * (400 / z.einpassen()) ** v if z.einpassen() < 400 else 0
+        z.masse(breite)
+        self.koepfe.zeige()
+        z.queue_draw()
+        return False
+
+    # ---- Zustand ----
+    def neu_zeichnen(self):
+        self.leinwand.queue_draw()
+        self.zeitleiste.queue_draw()
+        self.zeitleiste.kopf.queue_draw()
+        self.inspektor.folge()
+
+    def geaendert(self, sichern=True):
+        """Nach jeder Änderung an Projekt oder Schnitt."""
+        self.lookup_action("format").set_state(GLib.Variant("s", self.p.format()))
+        self.lookup_action("bildrate").set_state(GLib.Variant("s", str(self.p.werte["fps"])))
+        self.raten_knopf.set_label(str(self.p.werte["fps"]))
+        self.leinwand.rolle()
+        if sichern:
+            self.p.sichern()
+        self.spieler.t = min(self.spieler.t, self.p.gesamt)
+        if self.bereich and self.bereich[1] > self.p.laenge + 0.02:
+            self.bereich = (self.bereich[0], self.p.laenge) if self.bereich[0] < self.p.laenge - 0.02 else None
+        self.spieler.mischen()
+        self.zeitleiste_groesse()
+        self.zeige_dauer()
+        self.neu_zeichnen()
+        self.knopf_stand()
+
+    def knopf_stand(self):
+        self.zurueck.set_sensitive(bool(self.p.zurueck))
+        self.vor.set_sensitive(bool(self.p.vor))
+        an = self.spieler.laeuft or self.spieler.warten
+        self.abspielleiste.zeige(self.spieler.t, an)
+        if an:
+            self.abspielleiste.pegel.zeige(self.spieler.spitzen())
+        else:
+            self.abspielleiste.pegel.ausklingen()
+
+    def zeige_dauer(self):
+        """Länge der Auswahl und des ganzen Films."""
+        a, gesamt = self.auswahl, dauer(self.p.gesamt)
+        c = self.p.clip(a[1]) if a and a[0] == "clip" else None
+        e = self.p.effekt(a[1]) if a and a[0] == "effekt" else None
+        n = self.p.laenge_von(c) if c else sum(b - x for _c, x, b in self.p.abschnitte(e["von"], e["bis"])) if e else None
+        if self.mehr:
+            clips = self.gewaehlte()
+            self.dauer.set_label(tr("{count} Clips, {dauer} von {gesamt}", count=len(clips), dauer=dauer(max(map(self.p.ende, clips)) - min(c['ab'] for c in clips)), gesamt=gesamt))
+            return
+        if n is None and self.bereich:
+            self.dauer.set_label(tr("Bereich: {dauer} von {gesamt}", dauer=dauer(self.bereich[1] - self.bereich[0]), gesamt=gesamt))
+            return
+        self.dauer.set_label(tr("Länge: {gesamt}", gesamt=gesamt) if n is None else tr("Auswahl: {dauer} von {gesamt}", dauer=dauer(n), gesamt=gesamt))
+
+    def nichts(self):
+        """Esc: erst die Auswahl aufheben, dann den Bereich."""
+        if not self.auswahl:
+            self.bereich = None
+        self.waehle(None)
+
+    def spielen(self, tempo=1, stumm=False):
+        if self.sprecher and not stumm:
+            self.halt()
+            return
+        if self.spieler.laeuft or self.spieler.warten:
+            self.halt()
+            return
+        self.spieler.start(tempo, stumm)
+        if self.takt_nr is None:
+            self.takt_nr = self.add_tick_callback(self.takt)
+        self.knopf_stand()
+
+    def halt(self):
+        self.spieler.halt()
+        self.knopf_stand()
+        self.neu_zeichnen()
+        if self.sprecher:                       # was auch immer angefasst wird, beendet das Einsprechen
+            s, self.sprecher = self.sprecher, None
+            s.ende()
+
+    def einsprechen(self):
+        """Nach 3 s läuft der Film stumm ab und das Mikrofon wird aufgenommen, bis man anhält oder der Film endet."""
+        if self.sprecher:
+            self.halt()
+            return
+        self.halt()
+
+        def zeige(n):
+            self.zaehler.set_visible(n is not None)
+            self.zaehler.set_label(str(n) if n else tr("● Aufnahme · Leertaste beendet"))
+            self.zaehler.set_valign(Gtk.Align.CENTER if n else Gtk.Align.END)
+            for name, an in (("countdown", bool(n)), ("sprecher", not n)):
+                (self.zaehler.add_css_class if an else self.zaehler.remove_css_class)(name)
+
+        def fertig(*werte):
+            c = self.p.neue_sprache(*werte)
+            self.waehle(("clip", c["nr"]))
+            self.geaendert()
+            self.baue_inspektor()
+
+        def fehler(text):
+            self.sprecher = None
+            self.halt()
+            self.melde(text)
+            self.baue_inspektor()
+        self.sprecher = Einsprechen(self, zeige, fertig, fehler)
+        self.baue_inspektor()
+
+    def takt(self, *_):
+        if not (self.spieler.laeuft or self.spieler.warten):
+            self.takt_nr = None
+            return False
+        weiter = self.spieler.takt()
+        self.knopf_stand()
+        self.leinwand.queue_draw()
+        self.zeitleiste.kopf.queue_draw()
+        self.inspektor.folge(True)
+        self.sichtbar_halten()
+        if not weiter:
+            self.takt_nr = None
+            if self.sprecher:
+                self.halt()
+        return weiter
+
+    def sichtbar_halten(self):
+        adj, x = self.rollen.get_hadjustment(), self.zeitleiste.x(self.spieler.t)
+        if x > adj.get_value() + adj.get_page_size() - 20 or x < adj.get_value():
+            adj.set_value(x - 60)
+
+    def gehe(self, t):
+        if self.sprecher:
+            self.halt()
+        self.spieler.gehe(t)
+        self.knopf_stand()
+        self.neu_zeichnen()
+
+    def gewaehlter(self):
+        """Der gewählte Clip oder Effekt oder None."""
+        a = self.auswahl
+        return a and (self.p.clip(a[1]) if a[0] == "clip" else self.p.effekt(a[1]))
+
+    def gewaehlte(self):
+        """Alle gewählten Clips, der zuletzt gewählte zuerst."""
+        a = self.auswahl
+        return [c for nr in (a[1], *self.mehr) if (c := self.p.clip(nr))] if a and a[0] == "clip" else []
+
+    def alles_waehlen(self):
+        c = (self.gewaehlte() or self.p.gestapelt()[::-1])[0]
+        self.waehle(("clip", c["nr"]), mehr=[d["nr"] for d in self.p.clips if d is not c])
+
+    def waehle(self, was, rauten=(), mehr=()):
+        if hasattr(self, "leinwand") and self.leinwand.bilder.roh is not None:      # die Farbwahl für den Greenscreen ist damit abgebrochen
+            self.leinwand.bilder.roh = None
+            self.neu_zeichnen()
+        neu = was != self.auswahl
+        self.auswahl, self.rauten, self.mehr = was, sorted(rauten), list(mehr)
+        if neu:
+            self.strecke = None
+        if neu and was and was[0] == "effekt" and not self.spieler.laeuft:      # an den Effekt springen, wenn man ihn nicht sieht
+            e = self.p.effekt(was[1])
+            wo = self.p.abschnitte(e["von"], e["bis"])
+            if wo and not any(a <= self.spieler.t < b for _c, a, b in wo):
+                self.gehe((wo[0][1] + wo[0][2]) / 2)
+        self.baue_inspektor()
+        self.zeige_dauer()
+        self.neu_zeichnen()
+
+    # ---- Werkzeuge ----
+    def werkzeug(self, art):
+        self.halt()
+        if art == "medien":
+            self.medienfenster = Medienfenster(self)
+            self.medienfenster.present(self)
+            return
+        if art == "teilen":
+            self.teilen()
+            return
+        t = min(self.spieler.t, self.p.laenge - 0.01)
+        if art == "text":
+            c = self.p.neuer_text(t)
+            self.waehle(("clip", c["nr"]))
+            self.inspektor.reiter.set_active_name("text")
+            self.textfeld.grab_focus()
+            puffer = self.textfeld.get_buffer()
+            puffer.select_range(*puffer.get_bounds())
+        elif art == "hinweis":
+            self.neuer_hinweis("pfeil", t)
+        else:
+            film, q = self.p.film_bei(t)
+            if not film:
+                self.melde(tr("Hier liegt keine Aufnahme."))
+                return
+            werte = {}
+            if art == "zoom" and (o := self.zeiger.ort(q)):                 # dorthin, wo der Zeiger gerade ist
+                a = self.p.aufnahme(q)
+                werte = {"x": min(1, max(0, o[0] / a.b)), "y": min(1, max(0, o[1] / a.h))}
+            self.quelle = q
+            self.waehle(("effekt", self.p.neuer_effekt(art, t, **werte)["nr"]))
+        self.geaendert()
+
+    def pipette(self, c):
+        """Der nächste Klick in die Vorschau wählt die Hintergrundfarbe; so lange ist der Clip unbearbeitet zu sehen."""
+        self.halt()
+        self.leinwand.bilder.roh = None if self.leinwand.bilder.roh == c["nr"] else c["nr"]
+        if self.leinwand.bilder.roh is not None:
+            self.melde(tr("Klicke in der Vorschau auf die Farbe, die verschwinden soll."))
+        self.neu_zeichnen()
+
+    def pipette_fertig(self, treffer):
+        nr, self.leinwand.bilder.roh = self.leinwand.bilder.roh, None
+        c, farbe = treffer
+        if c and c["nr"] == nr:
+            self.aendere(self.p.clip(nr), "gs_farbe", farbe)
+            self.inspektor.fuelle()
+        self.neu_zeichnen()
+
+    def setze_marke(self):
+        """Marke an die Abspielposition; auch während der Wiedergabe. Steht dort schon eine, wird sie benannt."""
+        t = min(self.spieler.t, self.p.laenge)
+        m = self.p.marke_bei(t)
+        if not m:
+            m = self.p.neue_marke(t)
+            self.geaendert()
+        if not self.spieler.laeuft:
+            self.zeitleiste.benenne(m["nr"])
+
+    def zur_marke(self, richtung):
+        t = self.spieler.t
+        ziele = [m["t"] for m in self.p.marken if (m["t"] - t) * richtung > 0.01]
+        if ziele:
+            self.gehe(min(ziele) if richtung > 0 else max(ziele))
+
+    def neuer_untertitel(self):
+        self.halt()
+        c = self.p.neuer_untertitel(self.spieler.t)
+        if not c:
+            self.melde(tr("Hier ist kein Platz für einen Untertitel."))
+            return
+        self.waehle(("clip", c["nr"]))
+        self.geaendert()
+        self.gehe(c["ab"])
+        self.inspektor.reiter.set_active_name("text")
+        self.textfeld.grab_focus()
+        puffer = self.textfeld.get_buffer()
+        puffer.select_range(*puffer.get_bounds())
+
+    def lade_untertitel(self, pfad):
+        try:
+            liste = untertitel.lies(Path(pfad).read_bytes())
+        except OSError as e:
+            self.melde(tr("Die Datei lässt sich nicht lesen: {strerror}", strerror=e.strerror))
+            return
+        self.halt()
+        n = self.p.untertitel_laden(liste)
+        if not n:
+            self.melde(tr("In der Datei stehen keine Untertitel für diesen Film."))
+            return
+        self.waehle(None)
+        self.geaendert()
+        self.baue_inspektor()
+        fehlt = len(liste) - n
+        self.melde(tr("{n} Untertitel geladen.", n=n) + (tr(" {fehlt} lägen hinter dem Filmende.", fehlt=fehlt) if fehlt else ""))
+
+    def untertitel_datei(self, sichern):
+        """Dateiauswahl zum Laden oder Sichern als SRT."""
+        self.halt()
+        filt = Gtk.FileFilter(name=tr("Untertitel (SRT)") if sichern else tr("Untertitel (SRT, VTT)"))
+        for endung in ("srt",) if sichern else ("srt", "vtt"):
+            filt.add_suffix(endung)
+        wahl = Gtk.FileDialog(title=tr("Untertitel sichern") if sichern else tr("Untertitel laden"), default_filter=filt)
+        if sichern:
+            wahl.set_initial_name(self.p.name + ".srt")
+
+        def gewaehlt(d, ergebnis):
+            try:
+                pfad = Path((d.save_finish if sichern else d.open_finish)(ergebnis).get_path())
+            except GLib.Error:
+                return
+            if not sichern:
+                self.lade_untertitel(pfad)
+                return
+            try:
+                (pfad if pfad.suffix.lower() == ".srt" else pfad.with_name(pfad.name + ".srt")).write_text(untertitel.schreibe(self.p.untertitel()))
+                self.melde(tr("Untertitel gesichert."))
+            except OSError as e:
+                self.fehler(tr("Sichern fehlgeschlagen"), e.strerror)
+        (wahl.save if sichern else wahl.open)(self, None, gewaehlt)
+
+    def neuer_hinweis(self, form, t=None):
+        """Neuer Pfeil, Rahmen usw.; er zeigt dorthin, wo der Zeiger gerade ist."""
+        self.halt()
+        t = min(self.spieler.t, self.p.laenge - 0.01) if t is None else t
+        wo = (0.5, 0.5)
+        film, q = self.p.film_bei(t)
+        if film and (o := self.zeiger.ort(q)):
+            B, H = self.p.breite, self.p.hoehe
+            f, zx, zy = zoom(self.p.effekte_bei(q), q)
+            x, y, b, h = bildkasten(film, B, H)
+            a = self.p.aufnahme(q)
+            ziel = (x + ((o[0] / a.b - zx) * f + 0.5) * b) / B, (y + ((o[1] / a.h - zy) * f + 0.5) * h) / H
+            wo = ziel if all(0.03 < z < 0.97 for z in ziel) else wo
+        c = self.p.neuer_hinweis(t, form, *wo)
+        self.waehle(("clip", c["nr"]))
+        self.geaendert()
+
+    def teilen(self):
+        """Den gewählten Clip teilen; ohne Auswahl die Aufnahme, sonst den vordersten Clip an dieser Stelle."""
+        t, a = self.spieler.t, self.auswahl
+        c = self.p.clip(a[1]) if a and a[0] == "clip" else None
+        if not c or not c["ab"] < t < self.p.ende(c):
+            c = self.p.film_bei(t)[0] or next(iter(self.p.sichtbare(t)[::-1]), None) or \
+                next((d for d in self.p.clips if d["ab"] < t < self.p.ende(d)), None)
+        if not self.frei(c):
+            return
+        neu = c and self.p.teilen(c, t)
+        if not neu:
+            self.melde(tr("Hier lässt sich nichts teilen."))
+            return
+        self.waehle(("clip", neu["nr"]))
+        self.geaendert()
+
+    # ---- Medien ----
+    def eigene_datei(self):
+        def gewaehlt(dialog, ergebnis):
+            try:
+                datei = dialog.open_finish(ergebnis)
+            except GLib.Error:
+                return
+            pfad = Path(datei.get_path())
+            self.medium_holen(lambda _f: pfad, pfad.stem)
+        Gtk.FileDialog(title=tr("Bild, Video oder Musik einfügen")).open(self, None, gewaehlt)
+
+    def abgelegt(self, _ziel, liste, _x, _y):
+        for d in liste.get_files():
+            if d.get_path():
+                pfad = Path(d.get_path())
+                self.medium_holen(lambda _f, p=pfad: p, pfad.stem)
+        return True
+
+    def medium_holen(self, quelle, titel, angabe=None):
+        """Laden und umwandeln im Hintergrund, dann an der Stelle einfügen, an der die Abspielposition beim Auswählen stand."""
+        t = min(self.spieler.t, self.p.laenge)
+        meldung = Adw.Toast(title=tr("„{value}“ wird vorbereitet …", value=titel[:40]), timeout=0)
+        self.meldungen.add_toast(meldung)
+
+        def fortschritt(p):
+            GLib.idle_add(lambda: meldung.set_title(tr("„{value}“ wird geladen: {round} %", value=titel[:40], round=round(p * 100))))
+
+        def fertig(daten, fehler):
+            meldung.dismiss()
+            if self.geschlossen:
+                return False
+            if fehler:
+                self.fehler(tr("Das Medium ließ sich nicht einfügen"), fehler)
+                return False
+            daten.update(titel=titel)
+            if angabe:
+                daten["quelle"] = angabe
+            self.schnitt_ende(False)
+            self.halt()
+            c = self.p.neues_medium(t, daten)
+            self.gehe(t)
+            self.waehle(("clip", c["nr"]))
+            self.geaendert()
+            return False
+
+        def arbeit():
+            try:
+                daten, fehler = uebernehmen(self.p, quelle(fortschritt)), None
+            except Exception as e:
+                daten, fehler = None, str(e) or type(e).__name__
+            GLib.idle_add(fertig, daten, fehler)
+        threading.Thread(target=arbeit, daemon=True).start()
+
+    geschlossen = False
+
+    def markiere(self, anfang):
+        """I und O: Anfang oder Ende des Bereichs an die Abspielposition setzen."""
+        t = min(self.spieler.t, self.p.laenge)
+        a, b = self.bereich or (0.0, self.p.laenge)
+        a, b = (t, b if b > t else self.p.laenge) if anfang else (a if a < t else 0.0, t)
+        self.waehle(None)                                   # Entf meint jetzt den Bereich
+        self.bereich = (a, b) if b - a > 0.02 else None
+        self.zeige_dauer()
+        self.neu_zeichnen()
+
+    def kuerzen(self, links):
+        """W und E: Anfang oder Ende der gewählten Clips an die Abspielposition; ohne Auswahl der Aufnahme dort."""
+        t = self.spieler.t
+        clips = [c for c in self.gewaehlte() if self.p.teilbar(c, t)] or [c for c in (self.p.film_bei(t)[0],) if c and not self.auswahl]
+        clips = [c for c in clips if self.p.teilbar(c, t)]
+        if not clips:
+            self.melde(tr("Hier lässt sich nichts kürzen."))
+            return
+        if not self.frei(*clips):
+            return
+        self.halt()
+        self.p.merken()
+        fertig = set()
+        for c in clips:
+            mit = [d for d in self.p.kante(c, links) if d["nr"] not in fertig]
+            if c["nr"] not in fertig and mit:
+                self.p.kuerzen_roh({d["nr"]: dict(d) for d in mit}, t - (c["ab"] if links else self.p.ende(c)), links)
+            fertig |= {d["nr"] for d in mit}
+        self.geaendert()
+        self.baue_inspektor()
+
+    def spulen(self, richtung):
+        """J und L: rückwärts oder vorwärts, jeder weitere Druck doppelt so schnell; K hält an."""
+        s = self.spieler
+        jetzt = s.tempo if s.laeuft or s.warten else 0
+        tempo = 0 if not richtung else max(-8, min(8, jetzt * 2)) if jetzt * richtung > 0 else richtung
+        t = s.t
+        self.halt()
+        if tempo:
+            s.t = t
+            self.spielen(tempo)
+
+    def kopieren(self, ausschneiden=False):
+        if self.rauten:
+            if not ausschneiden:
+                self.rauten_kopieren()
+            return
+        clips = self.gewaehlte()
+        if not clips:
+            return
+        if ausschneiden and not self.frei(*clips):
+            return
+        kopie = "clips", self.p.kopiere(clips), copy.deepcopy(clips[0])
+        if ausschneiden and not self.p.loeschen(clips, True):
+            self.melde(tr("Der letzte Clip bleibt erhalten."))
+            return
+        self.kopiert = kopie
+        if ausschneiden:
+            self.waehle(None)
+            self.geaendert()
+        n = len(clips)
+        self.melde(("Clip" if n == 1 else tr("{n} Clips", n=n)) + (" ausgeschnitten." if ausschneiden else " kopiert."))
+
+    def einfuegen(self):
+        if not self.kopiert:
+            return
+        if self.kopiert[0] == "rauten":
+            self.rauten_einfuegen()
+            return
+        self.halt()
+        neu = self.p.einfuegen(self.kopiert[1], self.spieler.t)
+        self.waehle(("clip", neu[0]["nr"]), mehr=[c["nr"] for c in neu[1:]])
+        self.geaendert()
+
+    def einstellungen_einfuegen(self):
+        """Aussehen, Ton und Bewegung des kopierten Clips auf die gewählten übertragen."""
+        ziele = self.gewaehlte()
+        if not self.kopiert or self.kopiert[0] != "clips" or not ziele:
+            self.melde(tr("Kopiere erst einen Clip und wähle dann die Ziele."))
+            return
+        if not self.frei(*ziele):
+            return
+        self.halt()
+        self.p.uebertragen(self.kopiert[2], ziele)
+        self.rauten = []
+        self.geaendert()
+        self.baue_inspektor()
+
+    def loeschen(self, luecke=False):
+        a = self.auswahl
+        if not a and self.bereich:
+            self.halt()
+            if not self.p.bereich_loeschen(*self.bereich, luecke):
+                self.melde(tr("Der letzte Clip bleibt erhalten."))
+                return
+            t = self.bereich[0]
+            self.bereich = None
+            self.geaendert()
+            self.gehe(t)
+            return
+        if not a or not self.frei(self.gewaehlter(), *self.gewaehlte()):
+            return
+        self.halt()
+        if self.rauten:
+            self.rauten_loeschen()
+            return
+        if a[0] == "clip":
+            if not self.p.loeschen(self.gewaehlte(), luecke):
+                self.melde(tr("Der letzte Clip bleibt erhalten."))
+                return
+        else:
+            self.p.effekt_loeschen(a[1])
+        self.waehle(None)
+        self.geaendert()
+
+    def klicks_freigeben(self):
+        """Regel für Maus und Trackpad einrichten; das System fragt nach dem Passwort."""
+        def fertig(prozess, ergebnis):
+            try:
+                gut = prozess.wait_check_finish(ergebnis)
+            except GLib.Error:
+                gut = False
+            self.melde(tr("Freigegeben. Neue Aufnahmen enthalten Klicks.") if gut else tr("Maus und Trackpad sind weiter gesperrt."))
+            self.baue_inspektor()
+        try:
+            Gio.Subprocess.new(["pkexec", "sh", "-c", 'install -m 644 "$1" /etc/udev/rules.d/ && udevadm control --reload && '
+                                "udevadm trigger --settle --subsystem-match=input --action=change", "liflow", str(umgebung.KLICKREGEL)],
+                               Gio.SubprocessFlags.NONE).wait_check_async(None, fertig)
+        except GLib.Error as e:
+            self.fehler(tr("Freigeben ging nicht"), e.message)
+
+    def uebergang(self, c, links, art, fuer=0.5):
+        if not self.frei(c, (self.p.davor if links else self.p.danach)(c, 0.02)):
+            return
+        self.halt()
+        if not self.p.uebergang_setzen(c, links, art, fuer):
+            self.melde(tr("Zum Überlappen fehlt Material. Nur dieser Clip blendet."))
+        self.geaendert()
+        self.baue_inspektor()
+
+    def frei(self, *clips):
+        """Dürfen diese Clips und alles Verbundene geändert werden? Sonst eine Meldung."""
+        if any(c.get("fest") for d in clips if d and "spur" in d for c in self.p.verbunden(d)):
+            self.melde(tr("Der Clip ist gesperrt."))
+            return False
+        return True
+
+    def sperren(self):
+        """Gewählte Clips sperren; sind alle gesperrt, wieder freigeben."""
+        clips = self.gewaehlte()
+        if clips:
+            self.halt()
+            self.p.merken()
+            fest = not all(c.get("fest") for c in clips)
+            for c in clips:
+                if fest:
+                    c["fest"] = True
+                else:
+                    c.pop("fest", None)
+            self.geaendert()
+            self.baue_inspektor()
+
+    def rueckwaerts(self, c, an=None):
+        if self.frei(c):
+            self.halt()
+            self.p.merken()
+            self.p.rueckwaerts_roh(c, not c.get("rueck") if an is None else an)
+            self.geaendert()
+            self.baue_inspektor()
+
+    def weitere_aufnahme(self, ordner, t):
+        """Eine eben beendete Aufnahme an der Stelle t in dieses Projekt setzen."""
+        self.halt()
+        c = self.p.aufnahme_einfuegen(ordner, t)
+        self.waehle(("clip", c["nr"]))
+        self.geaendert()
+        self.gehe(t)
+
+    def standbild(self):
+        """An der Abspielposition 2 s anhalten: der gewählte Clip, sonst die Aufnahme dort."""
+        t, c = self.spieler.t, self.gewaehlter()
+        if not c or "spur" not in c or not c["ab"] <= t <= self.p.ende(c):
+            c = self.p.film_bei(t)[0]
+        if not self.frei(c):
+            return
+        self.halt()
+        neu = c and self.p.standbild(c, t)
+        if not neu:
+            self.melde(tr("Hier gibt es kein Bild zum Anhalten."))
+            return
+        self.waehle(("clip", neu["nr"]))
+        self.geaendert()
+
+    def ton_abtrennen(self, c):
+        if self.frei(c):
+            self.halt()
+            neu = self.p.ton_abtrennen(c)
+            self.waehle(("clip", neu["nr"]))
+            self.geaendert()
+
+    # ---- Keyframes ----
+    def springe(self, e, q):
+        """Abspielposition auf eine Zeit des Clips oder Effekts setzen, auf das nächstgelegene Vorkommen."""
+        wo = self.p.stellen(e, min(q, e["bis"] - 0.001))
+        if wo:
+            self.halt()
+            self.gehe(min(wo, key=lambda t: abs(t - self.spieler.t)))
+
+    def bewegen(self):
+        e = self.gewaehlter()
+        if e and self.p.liegt_an(e, self.spieler.t):
+            self.bewegung(e)
+        else:
+            self.melde(tr("Wähle einen Clip an der Abspielposition."))
+
+    def raute(self, e, werte):
+        """Keyframe an der Abspielposition setzen oder, wenn dort einer ist, löschen. werte: {Name: Wert}"""
+        if not self.frei(e):
+            return
+        self.halt()
+        self.p.merken()
+        q = self.p.schreibstelle(e, self.spieler.t)
+        if any(bewegung.bei(e, n, q) for n in werte):
+            for n in werte:
+                bewegung.loesche(e, n, q)
+        else:
+            for n, w in werte.items():
+                bewegung.setze(e, n, q, w)
+        self.rauten = []
+        self.geaendert()
+
+    def bewegung(self, e, zurueck=False):
+        """Anfang und Ende einer Bewegung ab der Abspielposition anlegen und ans Ende springen; dort stellt man nur noch das Ziel ein.
+        zurueck: zum Stand vor der letzten Bewegung."""
+        if not self.frei(e):
+            return
+        p, q = self.p, self.p.schreibstelle(e, self.spieler.t)
+        ziel = bewegung.davor(e, q) if zurueck else {}
+        if zurueck and not ziel:
+            self.melde(tr("Vor dieser Stelle bewegt sich nichts."))
+            return
+        tempo = e.get("tempo", 1.0)
+        b = min(e["bis"], q + tempo)                        # eine Sekunde, am Ende des Clips kürzer
+        a = max(e["von"], min(q, b - 0.25 * tempo))
+        self.halt()
+        jetzt = {n: wert(p.zur_zeit(e, self.spieler.t), n) if "spur" in e else p.zur_zeit(e, self.spieler.t)[n] for n in ziel or p.hauptwerte(e)}
+        p.merken()
+        for n, w in jetzt.items():
+            bewegung.beginne(e, n, a, b, w)
+            if n in ziel:
+                bewegung.setze(e, n, b, ziel[n])
+        self.strecke, self.kurve_fuer = (e["nr"], a, b), None
+        self.rauten = [b]
+        self.springe(e, b)
+        self.geaendert()
+        self.baue_inspektor()
+
+    def rauten_loeschen(self):
+        e = self.gewaehlter()
+        self.p.merken()
+        for t in self.rauten:
+            for n in list(e.get("kf", {})):
+                bewegung.loesche(e, n, t)
+        self.rauten = []
+        self.geaendert()
+
+    def rauten_kopieren(self):
+        e = self.gewaehlter()
+        if e and self.rauten:
+            self.kopiert = "rauten", bewegung.kopiere(e, self.rauten, e.get("tempo", 1.0))
+            self.melde(tr("Keyframe kopiert.") if len(self.rauten) == 1 else tr("{count} Keyframes kopiert.", count=len(self.rauten)))
+
+    def rauten_einfuegen(self):
+        """Ab der Abspielposition in den gewählten Clip oder Effekt; was er nicht kennt oder nicht mehr hineinpasst, entfällt."""
+        e = self.gewaehlter()
+        if not e or not self.p.liegt_an(e, self.spieler.t):
+            self.melde(tr("Wähle einen Clip an der Abspielposition."))
+            return
+        self.halt()
+        ab, geht = self.p.schreibstelle(e, self.spieler.t), self.p.beweglich(e)
+        neu = [(n, ab + d * e.get("tempo", 1.0), w, k) for n, liste in self.kopiert[1].items() if n in geht for d, w, k in liste]
+        neu = [x for x in neu if x[1] <= e["bis"] + 1e-6]
+        if not neu:
+            self.melde(tr("Diese Keyframes passen nicht zum Clip."))
+            return
+        if not self.frei(e):
+            return
+        self.p.merken()
+        for x in neu:
+            bewegung.setze(e, *x)
+        self.rauten = [t for t in bewegung.zeiten(e) if any(abs(t - x[1]) < bewegung.GLEICH for x in neu)]
+        self.geaendert()
+
+    def widerrufen(self, zurueck=True):
+        self.halt()
+        if self.p.widerrufen() if zurueck else self.p.wiederholen():
+            self.letzte_aenderung = None
+            a, da = self.auswahl, [c["nr"] for c in self.gewaehlte()]           # was es noch gibt, bleibt gewählt
+            if a and a[0] == "clip":
+                self.waehle(("clip", da[0]) if da else None, mehr=da[1:])
+            else:
+                self.waehle(a if self.gewaehlter() else None)
+            self.geaendert(sichern=False)
+
+    def taste(self, _c, wert, _code, mod):
+        fokus = self.get_focus()
+        if isinstance(fokus, (Gtk.Text, Gtk.TextView)) or self.get_visible_dialog():
+            if wert == Gdk.KEY_Escape and isinstance(fokus, (Gtk.TextView, Gtk.Text)):
+                self.leinwand.grab_focus()
+                self.set_focus(None)
+                return True
+            return False
+        if self.vor_schnitt:
+            if wert in (Gdk.KEY_Escape, Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                self.schnitt_ende(wert != Gdk.KEY_Escape)
+            return True
+        strg = bool(mod & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SUPER_MASK))
+        gross = bool(mod & Gdk.ModifierType.SHIFT_MASK)
+        k = Gdk.keyval_name(Gdk.keyval_to_lower(wert))
+        if strg:
+            tat = {"z": lambda: self.widerrufen(not gross), "c": self.kopieren, "x": lambda: self.kopieren(True),
+                   "v": self.einstellungen_einfuegen if gross else self.einfuegen, "a": self.alles_waehlen,
+                   "e": self.export_dialog, "w": self.close,
+                   "n": lambda: self.get_application().zeige_start(self)}.get(k)
+        else:
+            tat = {"space": self.spielen, "Delete": lambda: self.loeschen(gross), "BackSpace": lambda: self.loeschen(gross),
+                   "Left": lambda: self.gehe(self.spieler.t - (1 if gross else 1 / self.p.werte["fps"])),
+                   "Right": lambda: self.gehe(self.spieler.t + (1 if gross else 1 / self.p.werte["fps"])),
+                   "Home": lambda: self.gehe(0), "End": lambda: self.gehe(self.p.gesamt),
+                   "u": self.neuer_untertitel, "n": self.setze_marke, "comma": lambda: self.zur_marke(-1), "period": lambda: self.zur_marke(1), "Escape": self.nichts, "b": self.bewegen, "w": lambda: self.kuerzen(True), "e": lambda: self.kuerzen(False),
+                   "i": lambda: self.markiere(True), "o": lambda: self.markiere(False),
+                   "j": lambda: self.spulen(-1), "k": lambda: self.spulen(0), "l": lambda: self.spulen(1),
+                   **{w[3].lower(): (lambda a=w[0]: self.werkzeug(a)) for w in WERKZEUGE}}.get(k)
+        if tat:
+            tat()
+            return True
+        return False
+
+    def melde(self, text):
+        if self.meldung:                        # die neue zählt, alte stauen sich nicht
+            self.meldung.dismiss()
+        self.meldung = Adw.Toast(title=text, timeout=3)
+        self.meldungen.add_toast(self.meldung)
+
+    # ---- Einstellungen rechts ----
+    def aendere(self, ziel, name, wert):
+        if ziel.get("fest") and name != "marke":
+            self.melde(tr("Der Clip ist gesperrt."))
+            self.inspektor.folge()
+            return
+        bewegt = name in ziel.get("kf", {})
+        if bewegt:                              # die Abspielposition bestimmt, welcher Keyframe gemeint ist
+            self.halt()
+        jetzt = self.p.zur_zeit(ziel, self.spieler.t) if bewegt else ziel
+        if name in jetzt and jetzt[name] == wert:
+            return
+        marke = (id(ziel), name, self.spieler.t if bewegt else None)
+        jetzt = GLib.get_monotonic_time()
+        if not self.letzte_aenderung or self.letzte_aenderung[0] != marke or jetzt - self.letzte_aenderung[1] > 1500000:
+            self.p.merken()                 # ein Zug am Regler = ein Schritt beim Widerrufen
+        self.letzte_aenderung = marke, jetzt
+        s, q = self.strecke, self.p.schreibstelle(ziel, self.spieler.t) if "nr" in ziel else None
+        if s and not bewegt and ziel.get("nr") == s[0] and abs(q - s[2]) < bewegung.GLEICH and name in self.p.beweglich(ziel) and \
+                (alt := self.inspektor.jetzt(ziel, name)) is not None:
+            bewegung.beginne(ziel, name, s[1], s[2], alt)   # am Ende einer neuen Bewegung bewegt sich auch dieser Wert mit
+        if name == "tempo":
+            self.p.tempo_roh(ziel, wert)
+        else:
+            self.p.schreibe(ziel, name, wert, self.spieler.t)
+        self.geaendert()
+
+    def baue_inspektor(self):
+        self.inspektor.zeige()
+
+    @property
+    def textfeld(self):
+        return self.inspektor.textfeld
+
+    # ---- Umbenennen, Export, Schließen ----
+    def umbenennen(self, *_):
+        if self.titel.get_editing():
+            return
+        name = self.titel.get_text().strip().replace("/", "-").lstrip(".")
+        ziel = self.p.ordner.with_name(name + ".liflow")
+        if not name or name == self.p.name:
+            self.titel.set_text(self.p.name)
+            return
+        if ziel.exists():
+            self.melde(tr("Dieser Name ist schon vergeben."))
+            self.titel.set_text(self.p.name)
+            return
+        self.p.ordner.rename(ziel)
+        self.p.ordner = ziel
+        self.leinwand.bilder.zu()           # merkt sich Pfade
+        self.zeitleiste.neue_pfade()
+        self.set_title(name)
+        self.set_focus(None)
+        self.neu_zeichnen()
+
+    def export_dialog(self):
+        self.halt()
+        d = Adw.Dialog(title=tr("Exportieren"), content_width=400)
+        gruppe = Adw.PreferencesGroup()
+
+        def liste(titel, werte, jetzt=0):
+            """Auswahlzeile; .wert() gibt den Schlüssel der gewählten Zeile."""
+            z = Adw.ComboRow(title=titel, model=Gtk.StringList.new([w[1] for w in werte]), selected=jetzt)
+            z.wert = lambda: werte[z.get_selected()][0]
+            gruppe.add(z)
+            return z
+        mass = lambda k: "{} × {}".format(*ausgabe.masse(self.p, k))
+        kurz = min(ausgabe.masse(self.p, "original"))
+        groessen = [("original", tr("Original ({mass})", mass=mass('original')))] + [(k, f"{k}p ({mass(k)})") for k in ("1080", "720") if int(k) != kurz]
+        kleine = [(k, f"{k}p ({mass(k)})") for k in ("720", "480", "360") if int(k) < kurz] or groessen[:1]
+        art = liste(tr("Art"), ((".mp4", tr("Film (MP4)")), (".gif", "GIF"), ("ton", tr("Nur Ton")), (".png", tr("Einzelbild (PNG)"))))
+        groesse, gifgroesse = liste(tr("Größe"), groessen), liste(tr("Größe"), kleine, min(1, len(kleine) - 1))
+        bilder = liste(tr("Bilder pro Sekunde"), [(n, str(n)) for n in BILDRATEN], BILDRATEN.index(self.p.werte["fps"]))
+        gifbilder = liste(tr("Bilder pro Sekunde"), [(n, str(n)) for n in (10, 15, 20, 25)], 1)
+        guete = liste(tr("Qualität"), ((16, tr("Sehr hoch")), (21, tr("Hoch")), (27, tr("Kleine Datei"))), 1)
+        tonart = liste(tr("Format"), ((".m4a", "M4A"), (".mp3", "MP3"), (".wav", tr("WAV, unkomprimiert"))))
+        worte = liste(tr("Untertitel"), (("bild", tr("Fest im Bild")), ("spur", tr("Als Spur, zum Ein- und Ausschalten")), ("ohne", tr("Ohne"))))
+        worte2 = liste(tr("Untertitel"), (("bild", tr("Im Bild")), ("ohne", tr("Ohne"))))
+        nur = Adw.SwitchRow(title=tr("Nur den markierten Bereich"), active=True)
+        if self.bereich:
+            nur.set_subtitle(dauer(self.bereich[1] - self.bereich[0]))
+        gruppe.add(nur)
+
+        def passend(*_):
+            a, ut = art.wert(), bool(self.p.untertitel())
+            for z, an in ((groesse, a in (".mp4", ".png")), (gifgroesse, a == ".gif"), (bilder, a == ".mp4"), (gifbilder, a == ".gif"), (guete, a == ".mp4"),
+                          (tonart, a == "ton"), (worte, ut and a == ".mp4"), (worte2, ut and a in (".gif", ".png")), (nur, bool(self.bereich) and a != ".png")):
+                z.set_visible(an)
+        art.connect("notify::selected", passend)
+        passend()
+
+        def endung():
+            return tonart.wert() if art.wert() == "ton" else art.wert()
+
+        def einstellung():
+            a = art.wert()
+            w = {"untertitel": (worte if a == ".mp4" else worte2).wert(), "zeit": self.spieler.t}
+            if self.bereich and a != ".png" and nur.get_active():
+                w["bereich"] = [max(0.0, self.bereich[0]), min(self.p.gesamt, self.bereich[1])]
+            return (gifgroesse if a == ".gif" else groesse).wert(), (gifbilder if a == ".gif" else bilder).wert(), guete.wert(), w
+        self._exportwahl = art, einstellung
+        los = Gtk.Button(label=tr("Exportieren"), halign=Gtk.Align.CENTER)
+        los.add_css_class("suggested-action")
+        los.add_css_class("pill")
+        balken = Gtk.ProgressBar(show_text=True, visible=False)
+        kasten = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=6, margin_bottom=20, margin_start=20, margin_end=20)
+        for w in (gruppe, balken, los):
+            kasten.append(w)
+        ansicht = Adw.ToolbarView(content=kasten)
+        ansicht.add_top_bar(Adw.HeaderBar())
+        d.set_child(ansicht)
+        zustand = {"ab": False}
+
+        def fortschritt(p):
+            GLib.idle_add(lambda: (balken.set_fraction(p), balken.set_text(f"{round(p * 100)} %"))[0])
+            return not zustand["ab"]
+
+        def arbeit(ziel, *arg):
+            fehler = None
+            try:
+                ausgabe.im_eigenen_prozess(self.p, ziel, *arg[:3], fortschritt, arg[3])
+            except ausgabe.Abbruch:
+                fehler = ""
+            except Exception as e:
+                fehler = str(e) or type(e).__name__
+            GLib.idle_add(fertig, ziel, fehler)
+
+        def fertig(ziel, fehler):
+            zustand["laeuft"] = False
+            d.set_can_close(True)
+            d.force_close()
+            if fehler:
+                self.fehler(tr("Export fehlgeschlagen"), fehler)
+            elif fehler is None:
+                t = Adw.Toast(title=tr("„{name}“ ist fertig.", name=ziel.name), button_label=tr("Im Ordner zeigen"), timeout=0)
+                t.connect("button-clicked", lambda *_: Gtk.FileLauncher.new(Gio.File.new_for_path(str(ziel))).open_containing_folder(
+                    self, None, None))
+                self.meldungen.add_toast(t)
+            return False
+
+        def beginne(ziel):
+            zustand["laeuft"] = True
+            d.set_can_close(False)
+            gruppe.set_sensitive(False)
+            balken.set_visible(True)
+            los.set_label(tr("Abbrechen"))
+            los.remove_css_class("suggested-action")
+            threading.Thread(target=arbeit, daemon=True, args=(ziel, *einstellung())).start()
+        self._beginne = beginne
+
+        def gewaehlt(dialog, ergebnis):
+            try:
+                datei = dialog.save_finish(ergebnis)
+            except GLib.Error:
+                return
+            ziel = Path(datei.get_path())
+            beginne(ziel if ziel.suffix.lower() == endung() else ziel.with_name(ziel.name + endung()))
+
+        def klick(*_):
+            if zustand.get("laeuft"):
+                zustand["ab"] = True
+                return
+            wahl = Gtk.FileDialog(title=tr("Exportieren"), initial_name=self.p.name + endung(),
+                                  initial_folder=Gio.File.new_for_path(str(umgebung.videos())))
+            wahl.save(self, None, gewaehlt)
+        los.connect("clicked", klick)
+        d.connect("close-attempt", lambda *_: zustand.update(ab=True))
+        d.present(self)
+        self.dialog = d
+
+    def fehler(self, titel, text):
+        a = Adw.AlertDialog(heading=titel, body=text)
+        a.add_response("ok", "OK")
+        a.present(self)
+
+    def schliessen(self, *_):
+        self.schnitt_ende(False)
+        self.halt()
+        self.geschlossen = True
+        self.p.sichern()
+        self.spieler.zu()
+        self.leinwand.zu()
+        self.zeitleiste.bilder.zu()
+        GLib.idle_add(self.get_application().editor_zu, self)
+        return False
+
+
+def in_papierkorb(ordner):
+    try:
+        Gio.File.new_for_path(str(ordner)).trash(None)
+    except GLib.Error:
+        return False
+    return True
+

@@ -1,0 +1,2 @@
+#!/bin/sh
+PYTHONPATH="@ORT@${PYTHONPATH:+:$PYTHONPATH}" exec /usr/bin/python3 -m liflow "$@"

@@ -1,0 +1,248 @@
+"""Zusätzliche Medien im Projekt: Bilder, bewegte Bilder, Videos, Musik. Alles wird in den Projektordner übernommen."""
+import json
+import subprocess
+import threading
+import time
+
+import cairo
+
+from .i18n import tr
+from . import umgebung
+from .leser import Gdk, GLib, Leser, Ruecklauf
+
+
+class MedienFehler(Exception):
+    pass
+
+
+def pruefe(datei):
+    aus = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,nb_frames:stream_disposition="
+                          "attached_pic:format=duration,format_name", "-of", "json", str(datei)], capture_output=True, text=True)
+    d = json.loads(aus.stdout or "{}")
+    spuren = d.get("streams", [])
+    bild = next((s for s in spuren if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")), None)
+    ton = any(s["codec_type"] == "audio" for s in spuren)
+    form = d.get("format", {}).get("format_name", "")
+    dauer = float(d.get("format", {}).get("duration") or 0)
+    if bild and (form == "gif" or bild["codec_name"] == "apng"):
+        typ = "folge"
+    elif bild and ("image" in form or form.endswith("_pipe") or (not ton and dauer < 0.1)):
+        typ = "bild"
+    elif bild:
+        typ = "video"
+    elif ton:
+        typ = "musik"
+    else:
+        raise MedienFehler(tr("Diese Datei enthält weder Bild noch Ton."))
+    return typ, dauer, ton, (bild["width"], bild["height"]) if bild else None
+
+
+def uebernehmen(projekt, datei):
+    """Datei ins Projekt holen (läuft im Hintergrund) → Angaben für den Clip."""
+    from .ausgabe import _encoder, hardware_da
+    typ, dauer, ton, masse = pruefe(datei)
+    ordner = projekt.ordner / "medien"
+    ordner.mkdir(exist_ok=True)
+    name = f"m{time.time_ns() // 1000}"
+
+    def ff(*arg, vor=(), env=None):
+        e = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", *vor, "-i", str(datei), *arg], capture_output=True, text=True, env=env)
+        if e.returncode:
+            raise MedienFehler(tr("Die Datei ließ sich nicht umwandeln: ") + e.stderr.strip()[-200:])
+    if typ == "musik":
+        ziel = name + ".m4a"
+        ff("-vn", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", str(ordner / ziel))
+        return {"typ": typ, "datei": ziel, "dauer": pruefe(ordner / ziel)[1]}
+    if typ == "bild":
+        ziel = name + ".png"
+        ff("-frames:v", "1", "-vf", "scale='min(2560,iw)':-1", "-pix_fmt", "rgba", str(ordner / ziel))
+        b, h = pruefe(ordner / ziel)[3]
+        return {"typ": typ, "datei": ziel, "seite": b / h}
+    if typ == "folge":
+        (ordner / name).mkdir()
+        ff("-t", "8", "-vf", "fps=15,scale='min(640,iw)':-1", "-pix_fmt", "rgba", str(ordner / name / "%04d.png"))
+        n = len(list((ordner / name).iterdir()))
+        return {"typ": typ, "datei": name, "bilder": n, "seite": masse[0] / masse[1]}
+    ziel = name + ".mp4"
+    env = umgebung.mit_treiber()
+    vor, filt, code = _encoder(hardware_da(env), 20)
+    ff("-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='trunc(min(1920,iw*sar)/2)*2':-2,setsar=1," + filt, *code, "-g", "30", "-bf", "0", "-colorspace",
+       "bt709", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(ordner / ziel), vor=vor, env=env)
+    _t, dauer, ton, masse = pruefe(ordner / ziel)
+    return {"typ": typ, "datei": ziel, "dauer": dauer, "hat_ton": ton, "seite": masse[0] / masse[1]}
+
+
+class Bildquellen:
+    """Liefert zu jedem Clip das Bild zur Zeit t der Zeitachse. Öffnet jede Datei nur so oft, wie gleichzeitig nötig:
+    Clips, die gerade nicht im Bild sind, geben ihren Leser an den nächsten Clip derselben Datei weiter."""
+
+    def __init__(self, projekt):
+        self.p, self.bilder, self.texturen = projekt, {}, {}
+        self.leser = []                     # [Leser, Schlüssel, Clipnummer]
+        self.tempo = 0                      # der laufenden Wiedergabe, rückwärts negativ; 0 = steht
+        self.export = False                 # jedes Bild genau, auch wenn es dauert
+        self.ruecklauf = {}                 # Clipnummer → Ruecklauf
+        self.faeden = {}                    # Clipnummer → Vorbereitung im Hintergrund
+
+    def _schluessel(self, c):
+        if c["art"] == "film":
+            a = self.p.aufnahme_von(c)
+            return a.film, 0, a.b
+        if c["art"] == "kamera":
+            return self.p.aufnahme_von(c).film, 1, None
+        return self.p.ordner / "medien" / c["datei"], 0, None
+
+    def _leser(self, c, benutzt):
+        """benutzt: Nummern der Clips, die ihren Leser behalten müssen."""
+        if faden := self.faeden.pop(c["nr"], None):
+            faden.join(3)
+        k = self._schluessel(c)
+        if x := self._freier(c, k, benutzt):
+            x[2] = c["nr"]
+            return x[0]
+        if not k[0].exists():
+            return None
+        neu = Leser(*k)
+        self.leser.append([neu, k, c["nr"]])
+        return neu
+
+    def _freier(self, c, k, benutzt):
+        passend = [x for x in self.leser if x[1] == k]
+        return next((x for x in passend if x[2] == c["nr"]), None) or next((x for x in passend if x[2] not in benutzt), None)
+
+    def beginne(self, clips):
+        """Zu Beginn jedes Bilds: diese Clips sind jetzt zu sehen."""
+        jetzt = time.monotonic()
+        for nr, r in list(self.ruecklauf.items()):
+            if not self.tempo or jetzt - r.gebraucht > 1:
+                r.aus = True
+                del self.ruecklauf[nr]
+        self.sichtbar = {c["nr"] for c in clips}
+
+    def _faellt(self, c):
+        """Läuft die Quelle dieses Clips gerade rückwärts? Rückwärts gespult und umgedreht hebt sich auf."""
+        return "still" not in c and self.tempo * (-1 if c.get("rueck") else 1) < 0
+
+    def _zurueck(self, c, t):
+        """Vorbereiteter Rücklauf des Clips, beim ersten Mal gestartet; None, solange er noch kein Bild hat."""
+        r, q, k = self.ruecklauf.get(c["nr"]), self.p.dateizeit(c, min(t, self.p.ende(c))), self._schluessel(c)
+        if not r:
+            if not k[0].exists():
+                return None
+            r = self.ruecklauf[c["nr"]] = Ruecklauf(*k, q, 1.0)
+        r.t, r.tempo, r.gebraucht = q, abs(self.tempo) * c["tempo"], time.monotonic()
+        return r if r.bilder else None
+
+    def _wo(self, c, t):
+        wo = self.p.ordner / "medien" / c["datei"]
+        return wo / f"{int(max(0, t - c['ab']) * 15) % c['bilder'] + 1:04d}.png" if c["art"] == "folge" else wo
+
+    roh = None                                              # Nummer des Clips, dessen Hintergrundfarbe gerade ausgesucht wird
+
+    def farben(self, c, t):
+        """(Breite, Höhe, lies(Orte) → mittlere Farbe) des unbearbeiteten Bilds, sonst None. Orte in Anteilen des Bilds."""
+        f = self.bild(c, t)
+        if not f:
+            return None
+        f.flush()
+        daten, b, h, zeile = f.get_data(), f.get_width(), f.get_height(), f.get_stride()
+
+        def lies(orte):
+            proben = []
+            for x, y in orte:                               # je 5 × 5 Bildpunkte, das glättet Rauschen
+                x, y = max(2, min(b - 3, int(x * b))), max(2, min(h - 3, int(y * h)))
+                p = [bytes(daten[(y + j) * zeile + (x + i) * 4:][:3]) for j in range(-2, 3) for i in range(-2, 3)]
+                proben.append([sum(q[k] for q in p) / 25 for k in (2, 1, 0)])
+            return "#" + "".join(f"{round(sorted(q[k] for q in proben)[len(proben) // 2]):02x}" for k in range(3))
+        return b, h, lies
+
+    def hintergrund(self, c, t):
+        """Farbe, die am oberen und seitlichen Rand vorherrscht, sonst Grün."""
+        f = self.farben(c, t)
+        return f[2]([(i / 10, 0.03) for i in range(1, 10)] + [(x, i / 10) for x in (0.03, 0.97) for i in range(1, 8)]) if f else "#00b140"
+
+    def bild(self, c, t):
+        """cairo-Fläche für den Export."""
+        if c["art"] not in ("bild", "folge"):
+            if self._faellt(c):
+                r = self._zurueck(c, t)
+                b = r and r.bild(self.p.dateizeit(c, t))
+                return b and r.leser._flaeche(b[1])
+            leser = self._leser(c, self.sichtbar | set(self.faeden))
+            return leser and leser.bild(self.p.dateizeit(c, t), self.export and c.get("rueck", False))
+        wo = self._wo(c, t)
+        if wo not in self.bilder:
+            try:
+                self.bilder[wo] = cairo.ImageSurface.create_from_png(str(wo))
+            except (OSError, cairo.Error):
+                self.bilder[wo] = None
+        return self.bilder[wo]
+
+    def textur(self, c, t):
+        """Dasselbe für die Grafikkarte."""
+        if c["art"] not in ("bild", "folge"):
+            if self._faellt(c):
+                r = self._zurueck(c, t)
+                if r:
+                    return r.textur(self.p.dateizeit(c, t))
+                x = next((x for x in self.leser if x[2] == c["nr"] and x[0]._textur), None)
+                return x and x[0]._textur                   # bis das erste Bild da ist, bleibt das letzte stehen
+            leser = self._leser(c, self.sichtbar | set(self.faeden))
+            return leser and leser.textur(self.p.dateizeit(c, t), self.export and c.get("rueck", False))
+        faden = self.faeden.get(c["nr"])
+        if faden and faden is not threading.current_thread():
+            faden.join(3)
+            self.faeden.pop(c["nr"], None)
+        wo = self._wo(c, t)
+        if wo not in self.texturen:
+            try:
+                self.texturen[wo] = Gdk.Texture.new_from_filename(str(wo))
+            except GLib.Error:
+                self.texturen[wo] = None
+        return self.texturen[wo]
+
+    def vorab(self, t, voraus=0.8):
+        """Während der Wiedergabe: was gleich ins Bild kommt, schon öffnen, damit Schnitte nicht haken."""
+        for c in self.p.clips:                              # alles, dessen Quelle gleich rückwärts läuft
+            rand = self.p.ende(c) if self.tempo < 0 else c["ab"]
+            if 0 < (rand - t) * self.tempo <= voraus * self.tempo ** 2 and c["art"] in ("film", "kamera", "video") and c.get("zeigen", True) and \
+                    self._faellt(c):
+                self._zurueck(c, max(c["ab"], min(t, self.p.ende(c))))
+        if self.tempo < 0:
+            return
+        for c in self.p.clips:
+            if t < c["ab"] <= t + voraus and c["art"] == "bild" and self._wo(c, t) not in self.texturen and c["nr"] not in self.faeden:
+                faden = self.faeden[c["nr"]] = threading.Thread(target=self.textur, args=(c, t), daemon=True)
+                faden.start()
+            elif t < c["ab"] <= t + voraus and c["art"] in ("film", "kamera", "video") and c.get("zeigen", True) and \
+                    not self._faellt(c) and c["nr"] not in self.faeden and not any(x[2] == c["nr"] for x in self.leser):
+                k = self._schluessel(c)
+                x = self._freier(c, k, self.sichtbar | set(self.faeden))
+                if x:
+                    x[2] = c["nr"]
+
+                def arbeit(x=x, k=k, c=c):                  # auch das Öffnen selbst dauert, also nicht im Hauptablauf
+                    if not x:
+                        if not k[0].exists():
+                            return
+                        x = [Leser(*k), k, c["nr"]]
+                        self.leser.append(x)
+                    x[0].ruecke(self.p.dateizeit(c, c["ab"]))
+                faden = self.faeden[c["nr"]] = threading.Thread(target=arbeit, daemon=True)
+                faden.start()
+
+    def warte(self):
+        for f in self.faeden.values():
+            f.join(3)
+        self.faeden = {}
+
+    def zu(self):
+        self.warte()
+        for r in self.ruecklauf.values():
+            r.aus = True
+        for r in self.ruecklauf.values():
+            r.join(2)
+        self.ruecklauf = {}
+        for x in self.leser:
+            x[0].zu()
+        self.leser, self.bilder, self.texturen = [], {}, {}

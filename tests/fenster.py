@@ -1,0 +1,1241 @@
+"""Ablauf durch das Schnittfenster (wird von fenster.sh in einer unsichtbaren Sitzung gestartet)."""
+import copy
+import json
+import subprocess
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
+import hilfe  # noqa: E402
+
+from liflow.i18n import SPRACHE, tr, zahl
+from liflow.app import App  # noqa: E402
+from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
+
+
+BILDER = Path(os.environ["BILDER"])
+assert "lf." in os.environ["WAYLAND_DISPLAY"], "nur in der unsichtbaren Sitzung"
+
+
+def foto(w, name):
+    b, h = w.get_width(), w.get_height()
+    for _i in range(200):                               # ohne Aufbau des Fensters gibt es noch nichts zu zeichnen
+        s = Gtk.Snapshot()
+        Gtk.WidgetPaintable.new(w).snapshot(s, b, h)
+        if knoten := s.to_node():
+            break
+        GLib.MainContext.default().iteration(False)
+        time.sleep(0.01)
+    t = w.get_native().get_renderer().render_texture(knoten, Graphene.Rect().init(0, 0, b, h))
+    t.save_to_png(str(BILDER / f"{name}.png"))
+    return t
+
+
+def zeitwert(gut, werte):
+    """Geschwindigkeit zählt nur auf einem ruhigen Rechner."""
+    stau = max(float(open(f"/proc/pressure/{a}").readline().split("avg10=")[1].split()[0]) for a in ("io", "memory"))
+    if not gut and (os.getloadavg()[0] > 4 or stau > 5):    # wartet ständig auf die Platte, etwa weil der Speicher voll ist
+        print("  NICHT GEWERTET, der Rechner ist beschäftigt:", werte)
+        return
+    assert gut, werte
+
+
+def warte_auf(fertig, hoechstens=3000):
+    """Wartet auf ein Ergebnis statt auf eine feste Zeit: der Rechner kann nebenher beschäftigt sein."""
+    ende = time.monotonic() + hoechstens / 1000
+    yield 200
+    while not fertig() and time.monotonic() < ende:
+        yield 50
+
+
+def ablauf(app, ordner):
+    e = app.oeffne(ordner)
+    yield 1500
+    p, z, lw = e.p, e.zeitleiste, e.leinwand
+    for _i in range(20):
+        if e.teiler.get_height() - e.teiler.get_position() > 200:
+            break
+        yield 200
+    print(tr("Fenster"), e.get_height(), "Zeitachse", e.teiler.get_height() - e.teiler.get_position(), "nach", 1500 + _i * 200, "ms")
+    foto(e, "1-altes-projekt")
+    assert e.teiler.get_height() - e.teiler.get_position() > 200, "Zeitachse zu niedrig"
+    if os.environ.get("PROJEKT"):                           # nur öffnen und messen
+        yield from messen(e)
+        e.close()
+        yield 300
+        return
+    from liflow.medien import Bildquellen
+    from liflow.szene import Zeichner
+    assert len(p.spuren) == 7, p.spuren
+    adj = e.rollen.get_vadjustment()
+    adj.set_value(adj.get_upper())
+    yield 300
+    foto(e, "5-unten")
+    adj.set_value(0)
+
+    def clip(art):
+        return next(c for c in p.clips if c["art"] == art)
+
+    def mitte(c):
+        k = next(k for k in z.clipkaesten() if k[0] is c)
+        return k[1] + k[3] / 2, k[2] + 24
+
+    def ziehe(w, von, dx, dy):
+        w.zieh_an(None, *von)
+        w.zieh(None, dx / 2, dy / 2)
+        w.zieh(None, dx, dy)
+        w.zieh_aus()
+
+    # Miniaturen: für Aufnahme, Kamera, Video und Bild; die Aufnahme zeigt an verschiedenen Stellen Verschiedenes
+    for _i in range(40):
+        if len(z.bilder.fertig) == 4 and all(liste for _s, liste in z.bilder.fertig.values()) and not z.bilder.prozesse:
+            break
+        yield 100
+    assert len(z.bilder.fertig) == 4, z.bilder.fertig.keys()
+    liste = z.bilder.fertig[p.film, 0][1]
+    assert abs(len(liste) - 12) <= 1 and bytes(liste[0].get_data()) != bytes(liste[6].get_data()), len(liste)
+    e.waehle(("clip", clip("film")["nr"]))
+    e.aendere(clip("film"), "marke", "#3fc62b")
+    yield 200
+    foto(e, "6-miniaturen")
+    e.widerrufen()
+    assert "marke" not in clip("film")
+
+    # Vorschau gegen Export an mehreren Stellen
+    k, m = clip("kamera"), clip("bild")
+    vorher = copy.deepcopy(p.stand())
+
+    def pruefe_gleich(t):
+        """Die Vorschau zeigt dasselbe wie der Export in derselben Größe."""
+        X, Y, B, H = lw.kasten()
+        s = Gtk.Snapshot()
+        Gtk.WidgetPaintable.new(lw).snapshot(s, lw.get_width(), lw.get_height())
+        vor = e.get_renderer().render_texture(s.to_node(), Graphene.Rect().init(X, Y, int(B), int(H)))
+        laden = Gdk.TextureDownloader.new(vor)
+        laden.set_format(Gdk.MemoryFormat.B8G8R8X8)
+        a, zeile = laden.download_bytes()
+        a = a.get_data()
+        q, z = Bildquellen(p), Zeichner(int(B), int(H))
+        b = z.bild(p, e.zeiger, t, q)
+        z.zu()
+        q.zu()
+        summe = n = 0
+        for y in range(4, int(H) - 4, 7):
+            for x in range(4, int(B) - 4, 5):
+                i, j = y * zeile + x * 4, (y * int(B) + x) * 4
+                summe += sum(abs(a[i + k] - b[j + k]) for k in range(3)) / 3
+                n += 1
+        print(f"Vorschau/Export bei {t}: mittlere Abweichung {summe / n:.2f} von 255")
+        assert summe / n < 4
+    e.waehle(None)
+    for t, werte in ((0.5, {}), (1.5, {}), (3.7, {}), (1.0, {"dreh": 30, "deckkraft": 0.6, "schatten": True, "saettigung": 0.3, "kontrast": 1.4,
+                                                          "ecken": 0.5, "zl": 0.2})):
+        k.update(werte)
+        m.update(werte)
+        e.gehe(t)
+        yield 250
+        pruefe_gleich(t)
+    foto(e, "7-bildwerte")
+    p._setze(vorher)
+
+    # Rechte Leiste
+    ins = e.inspektor
+
+    def felder(w=None):
+        w = w or ins.inhalt
+        k = w.get_first_child()
+        while k:
+            if hasattr(k, "setze"):
+                yield k.get_first_child().get_label(), k
+            yield from felder(k)
+            k = k.get_next_sibling()
+
+    def feld(name):
+        return next(k for n, k in felder() if n == name)
+    ins.reiter.set_active_name("zeiger")
+    e.waehle(("clip", clip("film")["nr"]))
+    assert ins.reiter.get_active_name() == "video"
+    e.waehle(("clip", clip("ton")["nr"]))
+    assert ins.reiter.get_active_name() == "ton"
+    e.waehle(("clip", clip("film")["nr"]))
+    assert ins.reiter.get_active_name() == "ton" and [n for n, _k in felder()].count(tr("Lautstärke")) == 2       # bleibt beim Ton der Aufnahme
+    ins.reiter.set_active_name("video")
+    e.waehle(("clip", clip("bild")["nr"]))
+    f = feld(tr("Drehung"))
+    f.feld.set_text("22,5")
+    f.feld.emit("activate")
+    assert clip("bild")["dreh"] == 22.5 and f.schieber.get_value() == 22.5 and f.feld.get_text() == zahl("22.5°"), f.feld.get_text()
+    f.feld.set_text("Unsinn")
+    f.feld.emit("activate")
+    assert clip("bild")["dreh"] == 22.5 and f.feld.get_text() == zahl("22.5°")
+    f.get_first_child().zuruecksetzen()
+    assert clip("bild")["dreh"] == 0
+    f = feld(tr("Größe"))
+    f.feld.set_text("250")
+    f.feld.emit("activate")
+    assert clip("bild")["groesse"] == 2.5                   # eintippen geht über das Ende des Schiebers hinaus
+    ins.offen |= {tr("Zuschneiden"), tr("Schatten")}
+    ins.fuelle()
+    feld(tr("Links")).setze(0.7)
+    feld(tr("Rechts")).setze(0.7)
+    assert abs(clip("bild")["zr"] - 0.28) < 1e-6            # es bleibt immer etwas übrig
+    yield 200
+    foto(e, "8-leiste")
+    while p.zurueck:
+        e.widerrufen()
+    for name in ("video", "ton", "zeiger", "effekte", "text", "hinweis", "medien"):        # jeder Reiter ohne und mit Auswahl
+        for wahl in [None, ("effekt", p.effekte[0]["nr"])] + [("clip", c["nr"]) for c in p.clips[:3]]:
+            e.waehle(wahl)
+            ins.reiter.set_active_name(name)
+    e.waehle(None)
+
+    # Abspielleiste
+    from liflow.abspielleiste import dauer, zeitmarke
+    assert zeitmarke(3723.5, 60) == ("01:02:03", "30") and zeitmarke(1 / 60, 60) == ("00:00:00", "01")
+    assert SPRACHE != "de" or (dauer(25.44), dauer(232), dauer(59.97), dauer(3900)) == ("25,4 s", "3 Min. 52 s", "1 Min. 0 s", "1 Std. 5 Min.")
+    assert SPRACHE != "de" or e.dauer.get_label() == "Länge: 8,5 s"
+    e.waehle(("clip", clip("film")["nr"]))
+    assert SPRACHE != "de" or e.dauer.get_label() == "Auswahl: 3,0 s von 8,5 s", e.dauer.get_label()
+    e.waehle(None)
+    e.gehe(0.5)
+    e.spielen()
+    while not e.spieler.laeuft:
+        yield 50
+    yield 700
+    assert all(0.3 < w <= 1 for w in e.abspielleiste.pegel.werte), e.abspielleiste.pegel.werte
+    foto(e, "9-abspielen")
+    e.halt()
+    yield 1500
+    assert e.abspielleiste.pegel.werte == [0, 0]
+
+    # Spurköpfe: ausblenden, stumm, Höhe, Reihenfolge, widerrufen
+    ko = e.koepfe
+    assert ko.get_width() < 90, ko.get_width()
+    stand = copy.deepcopy(p.stand())
+    kam, ton = clip("kamera")["spur"], clip("ton")["spur"]
+    ko.koepfe[kam].get_first_child().set_active(True)
+    assert "kamera" not in [c["art"] for c in p.sichtbare(1)] and ko.spur(kam)["aus"]
+    vor = e.spieler._kennung()
+    ko.koepfe[ton].get_first_child().get_next_sibling().set_active(True)
+    assert e.spieler._kennung() != vor and ko.spur(ton)["stumm"]
+    assert not ko.koepfe[kam].get_first_child().get_next_sibling().get_sensitive()      # Kamera hat keinen Ton
+
+    class Geste:
+        def set_state(self, _s):
+            pass
+    y0 = z.spur_y(2)
+    ko.zieh_an(Geste(), kam, 30, 46)
+    ko.zieh(20)
+    ko.zieh(40)
+    ko.zieh_aus()
+    assert ko.spur(kam)["hoehe"] == 88 and z.spur_y(2) == y0 + 40
+    yield 300
+    foto(e, "10-spurkoepfe")
+    i = [s["nr"] for s in p.spuren].index(kam)
+    ko.zieh_an(Geste(), kam, 65, 20)
+    ko.zieh(z.spur_y(3) + 40 - z.spur_y(i) - 20)
+    ko.zieh_aus()
+    assert [s["nr"] for s in p.spuren].index(kam) == 3, p.spuren
+    n = len(p.zurueck)
+    ko.zieh_an(Geste(), kam, 65, 20)
+    ko.zieh(5)
+    ko.zieh_aus()
+    assert len(p.zurueck) == n == 4
+    for _i in range(4):
+        e.widerrufen()
+    assert p.stand() == stand
+    adj = e.rollen.get_vadjustment()
+    adj.set_value(100)
+    yield 200
+    foto(e, "11-gerollt")
+    adj.set_value(0)
+
+    # Schalter in der Fußleiste
+    from liflow import einstellungen
+    schalter, k = [], e.massstab.get_next_sibling()
+    while k:
+        if isinstance(k, Gtk.ToggleButton):
+            schalter.append(k)
+        k = k.get_next_sibling()
+    stand, n = copy.deepcopy(p.stand()), len(p.zurueck)
+    c = clip("bild")
+    kante = clip("video")["ab"]
+    versatz = kante - p.ende(c) + 4 / z.massstab()                                    # 4 Punkte hinter der Kante: rastet ein
+    for an in (True, False):
+        schalter[1].set_active(an)
+        ziehe(z, mitte(c), versatz * z.massstab(), 0)
+        c = p.clip(c["nr"])
+        d = abs(p.ende(c) - kante) * z.massstab()
+        assert d < 0.01 if an else abs(d - 4) < 0.2, (an, d)
+        e.widerrufen()
+        c = clip("bild")
+    schalter[1].set_active(True)
+    schalter[0].set_active(False)
+    e.lookup_action("bildrate").activate(GLib.Variant("s", "25"))
+    yield 200
+    assert p.werte["fps"] == 25 and e.raten_knopf.get_label() == "25" and not einstellungen.WERTE["miniaturen"]
+    foto(e, "17-schalter")
+    schalter[0].set_active(True)
+    e.widerrufen()
+    assert p.stand() == stand and e.raten_knopf.get_label() == "60" and len(p.zurueck) == n
+
+    # Einstellungen: Adresse des Heimservers
+    from liflow.medienfenster import Einstellungen
+    d = Einstellungen()
+    d.present(e)
+    d.server.set_text("server.test")
+    assert d.adresse() and einstellungen.WERTE["server"] == "https://server.test:8796"
+    d.server.set_text("a b")
+    assert not d.adresse() and einstellungen.WERTE["server"] == "https://server.test:8796"
+    yield 1500
+    foto(e, "18-einstellungen")
+    d.server.set_text("")
+    assert not d.adresse() and einstellungen.WERTE["server"] == "" and "Openverse" in d.netz.get_subtitle()       # leer: direkte Suche
+    foto(e, "18b-direkt")
+    d.force_close()
+    yield 300
+
+    # Medien ohne Heimserver: nichts geht ins Netz, bevor man selbst sucht und einmal zugestimmt hat
+    from unittest import mock
+    from liflow import frei, quellen
+    from liflow.medienfenster import Medienfenster
+    with mock.patch.object(quellen, "_json", return_value={}) as netz, mock.patch.object(quellen, "abruf", side_effect=OSError) as laden:
+        m = Medienfenster(e)
+        m.present(e)
+        for art, _name in frei.ARTEN:
+            m.arten.set_active_name(art)
+            yield 100
+        assert m.info.get_label() == tr("Gib einen Suchbegriff ein oder wähle ein Thema.")
+        for antwort in ("nein", "ja"):
+            m.themen.get_first_child().emit("clicked")
+            yield 500
+            assert not netz.called and m.frage.get_mapped()
+            if antwort == "nein":
+                foto(e, "18c-frage")
+            m.frage.emit("response", antwort)
+            m.frage.force_close()
+            yield 500
+            assert netz.called == (antwort == "ja") == einstellungen.WERTE["direkt_gefragt"]
+        n, frage = netz.call_count, m.frage
+        m.feld.set_text("wald")
+        m.arten.set_active_name("bild")
+        yield 300
+        assert netz.call_count == n                     # auch nach der Zustimmung sucht der Wechsel der Art nicht von selbst
+        m.feld.emit("activate")
+        yield 500
+        assert netz.call_count > n and m.frage is frage and not laden.called
+        m.force_close()
+        einstellungen.setze("server", "https://server.test:8796")
+        with mock.patch.object(frei, "suche", return_value=[]) as s:
+            m = Medienfenster(e)                        # mit Heimserver wie bisher sofort das erste Thema
+            yield 300
+            assert s.called
+        einstellungen.setze("server", "")
+        yield 300
+
+    # Vorschaugröße und Format
+    stand, n = copy.deepcopy(p.stand()), len(p.zurueck)
+    e.gehe(0.5)
+    passt = e.mass_knopf.get_label()
+    e.lookup_action("vorschau").activate(GLib.Variant("s", "200"))
+    yield 200
+    X, Y, B, H = lw.kasten()
+    assert e.mass_knopf.get_label() == "200 %" and abs(B - 2 * p.breite) < 0.01 and lw.waag.get_upper() > lw.waag.get_page_size()
+    assert abs(X + B / 2 - lw.get_width() / 2) < 1                                    # die Mitte bleibt in der Mitte
+    x0, y0 = 300, 120
+    ort = (x0 - X) / B, (y0 - Y) / H
+    lw.setze_mass(1.0, (x0, y0))
+    X, Y, B, H = lw.kasten()
+    assert abs((x0 - X) / B - ort[0]) < 0.01, "Punkt unter der Maus ist gewandert"
+
+    class Rad:
+        def __init__(self, einheit):
+            self.get_unit = lambda: einheit
+            self.get_current_event_state = lambda: Gdk.ModifierType.CONTROL_MASK
+
+    lw.setze_mass(0.5)
+    lw.rad(Rad(Gdk.ScrollUnit.WHEEL), 0, -1)
+    assert abs(lw.mass - 0.55) < 1e-6
+    lw.setze_mass(0.5)
+    for _i in range(10):
+        lw.rad(Rad(Gdk.ScrollUnit.SURFACE), 0, -6)                                     # Trackpad: 60 Punkte Weg
+    assert 0.65 < lw.mass < 0.8, lw.mass
+
+    class Finger:
+        def get_bounding_box_center(self):
+            return True, 300, 120
+    lw.vor_zug = 0.5
+    lw.auf_zu(Finger(), 1.5)
+    assert abs(lw.mass - 0.75) < 1e-6
+    lw.auf_zu(Finger(), 100)
+    assert abs(lw.mass * lw.get_scale_factor() - 4) < 1e-6
+    e.lookup_action("vorschau").activate(GLib.Variant("s", "200"))
+    lw.waag.set_value(1e9)
+    yield 200
+    foto(e, "14-gross")
+    e.lookup_action("vorschau").activate(GLib.Variant("s", "0"))
+    yield 100
+    assert e.mass_knopf.get_label() == passt
+    e.waehle(None)                                          # sonst steht der blaue Rahmen im Bildvergleich
+    e.lookup_action("format").activate(GLib.Variant("s", "9:16"))
+    yield 300
+    assert p.format() == "9:16" and e.lookup_action("format").get_state().get_string() == "9:16"
+    foto(e, "15-hochformat")
+    pruefe_gleich(0.5)
+    vor = copy.deepcopy(p.stand())
+    e.lookup_action("format").activate(GLib.Variant("s", "frei"))
+    yield 200
+    assert p.breite == p.aufnahme_b and not e.inspektor.get_sensitive()
+    x, y, b, h = lw.schnittrahmen()
+    lw.zieh_an(None, x + b, y + h)
+    lw.zieh(None, 80, -40)
+    lw.zieh_aus()
+    yield 200
+    foto(e, "16-frei")
+    rahmen = list(lw.schnitt)
+    e.schnitt_ende(False)
+    assert p.stand() == vor
+    e.format_waehlen("frei")
+    lw.setze_schnitt(rahmen)
+    e.schnitt_ende(True)
+    assert p.werte["leinwand"] == rahmen and p.format() == "frei" and e.inspektor.get_sensitive()
+    e.widerrufen()
+    assert p.stand() == vor
+    e.widerrufen()
+    assert p.stand() == stand and len(p.zurueck) == n
+
+    # Titel wie in der Vorlage und Hinweise
+    stand = copy.deepcopy(p.stand())
+    e.gehe(1.2)
+    n = len(p.zurueck)
+    e.werkzeug("text")
+    c = p.clip(e.auswahl[1])
+    e.textfeld.get_buffer().set_text("METAL WORKING\nTUTORIAL 3")
+    c.update(schrift="DejaVu Sans Condensed Bold", ausrichtung="links", zweite=0.5, grund=False, linie=True, x=0.3, y=0.8, groesse=0.12)
+    e.geaendert()
+    ins.fuelle()
+    from liflow import bild as zb
+    links = zb.kasten(None, c, p.breite, p.hoehe)[0]
+    e.textfeld.get_buffer().set_text("METAL WORKING II\nTUTORIAL 3")
+    assert abs(zb.kasten(None, c, p.breite, p.hoehe)[0] - links) < 0.01             # linker Rand bleibt stehen
+    ins.schriftknopf.set_font_desc(Pango.FontDescription("DejaVu Serif Bold 20"))
+    assert c["schrift"] == "DejaVu Serif Bold", c["schrift"]
+    c["schrift"] = "DejaVu Sans Condensed Bold"
+    yield 300
+    foto(e, "12-titel")
+    yield 900
+    foto(e, "12b-titel")
+    e.gehe(2)
+    e.waehle(None)
+    yield 200
+    pruefe_gleich(2)
+    e.werkzeug("hinweis")
+    h = p.clip(e.auswahl[1])
+    assert h["form"] == "pfeil" and ins.reiter.get_active_name() == "hinweis"
+    X, Y, B, H = lw.kasten()
+
+    def enden():
+        g = lw.griffe("clip", h, lw.rechteck("clip", h))
+        return g["anfang"], g["groesse"]
+    (ax, ay), (sx, sy) = enden()
+    ziehe(lw, (sx, sy), X + 0.6 * B - sx, Y + 0.3 * H - sy)                           # die Spitze genau auf eine Stelle setzen
+    a, s = enden()
+    assert abs(s[0] - X - 0.6 * B) < 0.5 and abs(s[1] - Y - 0.3 * H) < 0.5 and abs(a[0] - ax) < 0.5 and abs(a[1] - ay) < 0.5, (a, s)
+    ziehe(lw, a, X + 0.8 * B - a[0], Y + 0.6 * H - a[1])
+    a, s = enden()
+    assert abs(s[0] - X - 0.6 * B) < 0.5 and abs(a[1] - Y - 0.6 * H) < 0.5, (a, s)
+    e.neuer_hinweis("rechteck")
+    k = p.clip(e.auswahl[1])
+    k.update(x=0.6, y=0.3, b=0.2, h=0.25, dreh=0)
+    e.waehle(None)
+    assert lw.treffer(X + 0.6 * B, Y + 0.3 * H)[2] is not k and lw.treffer(X + 0.502 * B, Y + 0.3 * H)[2] is k
+    e.waehle(("clip", k["nr"]))
+    yield 300
+    foto(e, "13-hinweise")
+    e.gehe(3)
+    e.waehle(None)
+    yield 200
+    pruefe_gleich(3)
+    p._setze(stand)
+    del p.zurueck[n:]
+    e.waehle(None)
+    e.geaendert()
+
+    # Schneiden mit Tasten, Bereich, Mehrfachauswahl, Kopieren
+    stand, n = copy.deepcopy(p.stand()), len(p.zurueck)
+
+    def taste(k, strg=False, gross=False):
+        mod = (Gdk.ModifierType.CONTROL_MASK if strg else 0) | (Gdk.ModifierType.SHIFT_MASK if gross else 0)
+        assert e.taste(None, Gdk.keyval_from_name(k), 0, Gdk.ModifierType(mod)), k
+
+    class Maus:
+        def __init__(self, mod=0):
+            self.get_current_event_state = lambda: Gdk.ModifierType(mod)
+    e.set_focus(None)
+    e.waehle(None)
+    f, laenge = clip("film"), p.laenge
+    von, bis = f["von"], f["bis"]
+    e.gehe(0.5)
+    taste("w")
+    assert abs(f["von"] - von - 0.5) < 1e-6 and abs(f["ab"] - 0.5) < 1e-6 and abs(clip("ton")["ab"] - 0.5) < 1e-6
+    e.gehe(2.0)
+    taste("e")
+    assert abs(p.ende(f) - 2.0) < 1e-6 and len(p.zurueck) == n + 2
+    taste("z", True)
+    taste("z", True)
+    assert p.stand() == stand
+    e.gehe(1.0)
+    taste("i")
+    e.gehe(2.0)
+    taste("o")
+    assert e.bereich == (1.0, 2.0) and (SPRACHE != "de" or e.dauer.get_label() == "Bereich: 1,0 s von 8,5 s"), e.dauer.get_label()
+    yield 200
+    foto(e, "25-bereich")
+    taste("Delete")
+    assert abs(p.laenge - laenge + 1) < 1e-6 and e.bereich is None and e.spieler.t == 1.0
+    taste("z", True)
+    assert p.stand() == stand
+    # Umschalt-Klick, gemeinsam ziehen, aufziehen, alles
+    a, b = clip("bild"), clip("video")
+    ziehe(z, mitte(a), 0, 0)
+    z.zieh_an(Maus(Gdk.ModifierType.SHIFT_MASK), *mitte(b))
+    z.zieh_aus()
+    assert {c["nr"] for c in e.gewaehlte()} == {a["nr"], b["nr"]}
+    yield 200
+    foto(e, "26-mehrere")
+    ab = a["ab"], b["ab"]
+    ziehe(z, mitte(a), 30, 0)
+    assert a["ab"] > ab[0] and abs((a["ab"] - ab[0]) - (b["ab"] - ab[1])) < 1e-9 and len(e.gewaehlte()) == 2
+    taste("z", True)
+    a, b = clip("bild"), clip("video")
+    k = next(k for k in z.clipkaesten() if k[0] is b)
+    t0 = e.spieler.t
+    z.zieh_an(None, k[1] + k[3] + 30, k[2] + 5)
+    z.zieh(None, -60, 20)
+    yield 200
+    foto(e, "27-aufziehen")
+    z.zieh(None, z.x(0) - k[1] - k[3] - 20, 20)
+    z.zieh_aus()
+    assert {c["nr"] for c in e.gewaehlte()} == {a["nr"], b["nr"]} and e.spieler.t == t0 and not z.lasso, e.gewaehlte()
+    taste("a", True)
+    assert len(e.gewaehlte()) == len(p.clips)
+    # kopieren, einfügen, ausschneiden, Einstellungen übertragen
+    a = clip("bild")
+    e.waehle(("clip", a["nr"]))
+    e.aendere(a, "saettigung", 0.3)
+    taste("c", True)
+    e.gehe(6.0)
+    taste("v", True)
+    c = e.gewaehlte()[0]
+    assert c["nr"] != a["nr"] and c["ab"] == 6.0 and c["saettigung"] == 0.3
+    b = clip("video")
+    e.waehle(("clip", b["nr"]))
+    taste("v", True, True)
+    assert b["saettigung"] == 0.3
+    anzahl, mit = len(p.clips), len(p.verbunden(b))
+    taste("x", True)
+    assert len(p.clips) == anzahl - mit
+    taste("v", True)
+    assert len(p.clips) == anzahl
+    z.kontextmenue(None, 1, *mitte(clip("bild")))
+    yield 500
+    k = z.menue.get_child()
+    assert z.menue.get_mapped(), ("Menü geht nicht auf", k.measure(Gtk.Orientation.VERTICAL, -1)[:2], e.get_height())
+    foto(z.menue.get_child(), "28-menue")
+    z.menue.popdown()
+    yield 300
+    while len(p.zurueck) > n:
+        e.widerrufen()
+    assert p.stand() == stand
+    # Spulen
+    e.gehe(1.0)
+    for k, soll in (("l", 1), ("l", 2), ("l", 4), ("j", -1), ("j", -2)):
+        taste(k)
+        assert e.spieler.tempo == soll, (k, e.spieler.tempo)
+    taste("k")
+    f = clip("film")
+    for tempo, zeit in ((-1, 2000), (-2, 1000), (-4, 500)):
+        e.halt()
+        e.gehe(p.ende(f) - 0.05)
+        yield 300
+        e.spielen(tempo)
+        bilder, ab, nr = set(), [], e.get_frame_clock().connect("after-paint", lambda *_: (ab.append(time.monotonic()), bilder.add(
+            next((r.gezeigt[0] for n, r in lw.bilder.ruecklauf.items() if n == f["nr"] and r.gezeigt), None))))
+        t0, uhr = e.spieler.t, time.monotonic()
+        yield zeit
+        weg, dauerte = t0 - e.spieler.t, time.monotonic() - uhr
+        e.get_frame_clock().disconnect(nr)
+        steht = max(b - a for a, b in zip(ab, ab[1:]))
+        r = next(r for n, r in lw.bilder.ruecklauf.items() if n == f["nr"])
+        assert r.gezeigt, "rückwärts kam kein Bild"
+        nach = abs(r.gezeigt[0] - p.quellzeit(f, e.spieler.t))
+        print(f"rückwärts {-tempo}×: {len(bilder) / dauerte:.0f} verschiedene Bilder/s, längste Pause {steht * 1000:.0f} ms, {nach * 1000:.0f} ms daneben")
+        zeitwert(abs(weg + tempo * dauerte) < 0.15 * -tempo and steht < 0.2 and nach < 0.6, (weg, dauerte, steht, nach))
+    e.spielen(-1)
+    taste("k")
+    yield 100
+    assert not lw.bilder.ruecklauf
+    assert not e.spieler.laeuft and e.spieler.tempo == 1
+    e.gehe(0.2)
+    taste("j")
+    yield 800
+    assert e.spieler.t == 0 and not e.spieler.laeuft
+    e.waehle(None)
+
+    # Übergänge: Überlappung durch Ziehen, Griff, Leiste, Vorschau gegen Export
+    a, b = clip("bild"), clip("video")
+    breite = z.massstab()
+    ziehe(z, mitte(a), (b["ab"] + 0.5 - p.ende(a)) * breite, 0)
+    art, d, nachbar = p.uebergang(b, True)
+    assert art == "blende" and abs(d - 0.5) < 0.1 and nachbar is a, (art, d)
+    e.waehle(("clip", b["nr"]))
+    ins.offen.add(tr("Übergänge"))
+    ins.fuelle()
+    ins.uebergaenge[True].wahl.set_selected(2)
+    yield from warte_auf(lambda: b.get("ein_art") == "schieben")
+    assert b["ein_art"] == "schieben" and ins.uebergaenge[True].wahl.get_selected() == 2 and abs(p.uebergang(b, True)[1] - d) < 1e-6
+    e.gehe(b["ab"] + d / 2)
+    yield 200
+    foto(e, "29-uebergang")
+    e.waehle(None)
+    yield 200
+    pruefe_gleich(e.spieler.t)
+    u = next(u for u in z.uebergaenge() if u[0] is b)
+    ziehe(z, z.blendgriff(u), 0.1 * z.massstab(), 0)
+    assert abs(p.uebergang(b, True)[1] - d - 0.2) < 0.01, p.uebergang(b, True)
+    while len(p.zurueck) > n:
+        e.widerrufen()
+    assert p.stand() == stand
+    f = clip("film")                                        # am Rand ohne Nachbarn, samt Ton
+    e.waehle(("clip", f["nr"]))
+    e.gehe(1.0)
+    e.werkzeug("teilen")
+    f = e.gewaehlter()
+    ins.reiter.set_active_name("video")
+    ins.uebergaenge[True].wahl.set_selected(4)
+    yield from warte_auf(lambda: f.get("ein_art") == "schwarz")
+    assert f["ein_art"] == "schwarz" and all(d["ein_art"] == "blende" for d in p.verbunden(f) if d["art"] == "ton")
+    e.gehe(1.1)
+    e.waehle(None)
+    yield 200
+    pruefe_gleich(1.1)
+    foto(e, "30-schwarz")
+    while len(p.zurueck) > n:
+        e.widerrufen()
+    assert p.stand() == stand
+    ins.offen.discard(tr("Übergänge"))
+    e.waehle(None)
+
+    # Standbild, rückwärts, Ton abtrennen, sperren
+    f, laenge = clip("film"), p.laenge
+    e.waehle(("clip", f["nr"]))
+    e.gehe(1.0)
+    e.standbild()
+    s = e.gewaehlter()
+    assert s["still"] and abs(p.laenge - laenge - 2) < 1e-6
+    e.waehle(None)
+    e.gehe(2.0)
+    yield 300
+    pruefe_gleich(2.0)
+    foto(e, "31-standbild")
+    e.widerrufen()
+    v = clip("video")
+    e.waehle(("clip", v["nr"]))
+    e.ton_abtrennen(v)
+    assert e.gewaehlter()["art"] == "musik" and not v["hat_ton"] and ins.reiter.get_active_name() == "ton"
+    e.widerrufen()
+    f = clip("film")
+    e.waehle(("clip", f["nr"]))
+    e.rueckwaerts(f)
+    assert all(c.get("rueck") for c in p.verbunden(f))
+    e.waehle(None)
+    e.gehe(1.0)
+    yield 300
+    pruefe_gleich(1.0)
+    e.gehe(0.1)
+    e.spielen()
+    while not e.spieler.laeuft:
+        yield 50
+    bilder, nr = set(), e.get_frame_clock().connect("after-paint", lambda *_: bilder.update(
+        r.gezeigt[0] for n, r in lw.bilder.ruecklauf.items() if n == f["nr"] and r.gezeigt))
+    uhr = time.monotonic()
+    yield 1500
+    e.get_frame_clock().disconnect(nr)
+    r = lw.bilder.ruecklauf[f["nr"]]
+    nach = abs(r.gezeigt[0] - p.quellzeit(f, e.spieler.t)) if r.gezeigt else 9.0
+    print(f"umgedrehter Clip: {len(bilder) / (time.monotonic() - uhr):.0f} Bilder/s, {nach * 1000:.0f} ms daneben")
+    zeitwert(nach < 0.3 and len(bilder) > 20, (nach, len(bilder)))
+    e.halt()
+    e.waehle(("clip", f["nr"]))
+    e.sperren()
+    stand2 = copy.deepcopy(p.stand())
+    e.gehe(1.0)
+    x, y, b, h = lw.kasten()
+    for name, tat in (("ziehen", lambda: ziehe(z, mitte(f), 60, 0)), ("löschen", e.loeschen), ("kürzen", lambda: e.kuerzen(True)), ("teilen", e.teilen),
+                      ("bewegen", e.bewegen), ("übergang", lambda: e.uebergang(f, True, "blende")), ("ändern", lambda: e.aendere(f, "dreh", 20)),
+                      ("im Bild ziehen", lambda: ziehe(lw, (x + 0.05 * b, y + 0.92 * h), 40, -40))):
+        tat()
+        assert p.stand() == stand2, (name, [(c, d) for c, d in zip(p.clips, stand2.get("clips", []) if isinstance(stand2, dict) else []) if c != d], e.auswahl)
+    ins.reiter.set_active_name("video")
+    yield 200
+    foto(e, "32-gesperrt")
+    e.sperren()
+    assert "fest" not in f
+    while len(p.zurueck) > n:
+        e.widerrufen()
+    assert p.stand() == stand
+    e.waehle(None)
+
+    # Weitere Aufnahme ins offene Projekt: Startfenster, Vorschau gegen Export
+    from liflow.app import Start
+    st = Start(app)
+    assert not st.einfuegen.get_visible()
+    st.fuer_projekt(e)
+    st.present()
+    yield 500
+    foto(st, "33-start")
+    from liflow import i18n
+    if i18n.SPRACHE != "de":                # nichts bleibt deutsch, auch nicht in den Auswahllisten
+        def sichtbar(w):
+            if isinstance(w, Gtk.Label) and w.get_mapped():
+                yield w.get_label()
+            k = w.get_first_child()
+            while k:
+                yield from sichtbar(k)
+                k = k.get_next_sibling()
+        uebrig = [z for z in sichtbar(st) if z in i18n.KATALOG and i18n.KATALOG[z] != z]
+        assert not uebrig, uebrig
+    st.close()
+    o = p.neuer_aufnahmeordner()
+    o.mkdir(parents=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=640x480:r=30:d=2", "-pix_fmt", "yuv420p", o / "aufnahme.mp4"], check=True)
+    (o / "aufnahme.json").write_text(json.dumps({"basis": 0, "breite": 640, "hoehe": 480, "kamera": False, "ton": False, "mikrofon": False, "beginn": 0}))
+    (o / "zeiger.txt").write_text("P 0 300 200\n")
+    laenge = p.laenge
+    e.weitere_aufnahme(o, 1.0)
+    assert abs(p.laenge - laenge - 2) < 0.1 and p.aufnahme_von(e.gewaehlter()).nr == 1
+    e.waehle(None)
+    e.gehe(2.0)
+    yield 400
+    pruefe_gleich(2.0)
+    foto(e, "34-weitere")
+    e.widerrufen()
+    assert p.stand() == stand
+
+    # Einsprechen: Testton statt Mikrofon, Film läuft stumm mit
+    from liflow import einsprechen
+    einsprechen.QUELLE = "audiotestsrc is-live=true samplesperbuffer=480"
+    e.gehe(0.5)
+    e.einsprechen()
+    assert e.zaehler.get_visible() and e.zaehler.get_label() == "3"
+    foto(e, "35-countdown")
+    e.halt()
+    assert not e.zaehler.get_visible() and p.stand() == stand and not list((p.ordner / "medien").glob("Sprecher*"))
+    e.einsprechen()
+    yield from warte_auf(lambda: e.spieler.laeuft, 6000)
+    assert not e.spieler.pipeline
+    yield 1200
+    foto(e, "36-einsprechen")
+    yield 200
+    weit = time.monotonic() - e.spieler.null - 0.5          # nicht spieler.t: das steht, solange das Fenster beschäftigt ist
+    taste("space")
+    c = e.gewaehlter()
+    print(f"eingesprochen {p.laenge_von(c):.2f} s, Film lief {weit:.2f} s, Vorlauf {c['von']:.2f} s")
+    assert c["sprache"] and c["ab"] == 0.5 and abs(p.laenge_von(c) - weit) < 0.1 and 2.5 < c["von"] < 3.8 and ins.reiter.get_active_name() == "ton"
+    p.werte["leiser"] = True
+    ins.fuelle()
+    yield 300
+    foto(e, "37-ton")
+    p.werte["leiser"] = False
+    e.widerrufen()
+    assert p.stand() == stand
+    e.waehle(None)
+
+    # Untertitel: mit U anlegen, tippen, Länge ziehen, SRT laden
+    e.gehe(1.0)
+    e.set_focus(None)
+    lw.grab_focus()
+    taste("u")
+    yield 200
+    c = e.gewaehlter()
+    assert c["untertitel"] and ins.reiter.get_active_name() == "text"
+    e.textfeld.get_buffer().set_text("Hier steht der Untertitel\nin zwei Zeilen")
+    yield 300
+    y = z.spur_y(p.rang(c)) + p.spurhoehe(p.spuren[p.rang(c)]) / 2
+    vorher = p.laenge_von(c)
+    ziehe(z, (z.x(p.ende(c)) - 2, y), -0.5 * z.massstab(), 0)
+    assert 0.3 < vorher - p.laenge_von(c) < 0.7, (vorher, p.laenge_von(c))
+    foto(e, "38-untertitel")
+    e.waehle(None)
+    e.gehe(1.5)
+    yield 200
+    pruefe_gleich(1.5)
+    srt = p.ordner / "u.srt"
+    srt.write_text("1\n00:00:00,500 --> 00:00:01,500\nEins\n\n2\n00:00:02,000 --> 00:00:03,000\nZwei\n")
+    e.lade_untertitel(srt)
+    assert [x[2] for x in p.untertitel()] == ["Eins", "Zwei"]
+    e.export_dialog()
+    yield 400
+    foto(e, "39-export")
+    e.bereich = [0.5, 1.25]
+    e.dialog.force_close()
+    yield 300
+    e.export_dialog()
+    art, einstellung = e._exportwahl
+    art.set_selected(1)
+    yield 300
+    foto(e, "40-gif")
+    assert einstellung()[:2] == ("480", 15) and einstellung()[3]["bereich"] == [0.5, 1.25]
+    ziel = ordner / "probe.gif"
+    e._beginne(ziel)
+    yield from warte_auf(ziel.exists, 90000)
+    assert ziel.stat().st_size > 5000
+    e.bereich = None
+    e.dialog.force_close()
+    yield 300
+    while p.stand() != stand:
+        e.widerrufen()
+    e.waehle(None)
+
+    # Greenscreen und Spiegeln: Farbe in der Vorschau anklicken
+    kam = next(c for c in p.clips if c["art"] == "kamera")
+    e.gehe(0.4)
+    e.waehle(("clip", kam["nr"]))
+    e.inspektor.reiter.set_active_name("video")
+    e.inspektor.offen.add(tr("Greenscreen"))
+    e.inspektor.fuelle()
+    yield 200
+    e.inspektor.greenscreen.set_active(True)
+    yield 300
+    assert kam["gs_farbe"].startswith("#")
+    r = lw.rechteck("clip", p.zur_zeit(kam, 0.4))
+    e.pipette(kam)
+    yield 300
+    e.waehle(("clip", kam["nr"]))
+    assert lw.bilder.roh is None                            # Wählen bricht die Farbwahl ab
+    e.pipette(kam)
+    ziehe(lw, (r[0] + r[2] * 0.4, r[1] + r[3] * 0.4), 0, 0)
+    yield 300
+    farbe1 = kam["gs_farbe"]
+    print("angeklickte Farbe", farbe1)
+    foto(e, "43-greenscreen")
+    e.inspektor.spiegel[0].set_active(True)
+    yield 200
+    e.pipette(kam)
+    ziehe(lw, (r[0] + r[2] * 0.7, r[1] + r[3] * 0.4), 0, 0)
+    farbe2 = kam["gs_farbe"]
+    e.inspektor.spiegel[0].set_active(False)
+    yield 200
+    e.pipette(kam)
+    ziehe(lw, (r[0] + r[2] * 0.3, r[1] + r[3] * 0.4), 0, 0)
+    assert kam["gs_farbe"] == farbe2, (farbe1, farbe2, kam["gs_farbe"])                 # gespiegelt liegt dieselbe Farbe gegenüber
+    # Ein Zoom auf der gespiegelten Aufnahme sitzt, wo man ihn hinzieht
+    film = next(c for c in p.clips if c["art"] == "film")
+    zo = next(x for x in p.effekte if x["art"] == "zoom")
+    e.gehe(p.stellen(zo, zo["von"] + 0.5)[0])
+    e.waehle(("effekt", zo["nr"]))
+    vorher = lw.rechteck("effekt", p.zur_zeit(zo, e.spieler.t))
+    p.spiegeln(film, True)
+    e.geaendert()
+    r = lw.rechteck("effekt", p.zur_zeit(zo, e.spieler.t))
+    ziehe(lw, (r[0] + r[2] / 2, r[1] + r[3] / 2), 30, 0)
+    n = lw.rechteck("effekt", p.zur_zeit(zo, e.spieler.t))
+    print("Zoom gespiegelt", vorher[0], r[0], n[0])
+    while p.stand() != stand:
+        e.widerrufen()
+    yield 200
+
+    # Textbewegung über den Reiter
+    txt = next(c for c in p.clips if c["art"] == "text")
+    e.waehle(("clip", txt["nr"]))
+    e.inspektor.reiter.set_active_name("text")
+    yield 200
+    e.inspektor.listen["tb_ein"].set_selected(1)
+    yield 300
+    assert txt["tb_ein"] == "zeichen" and "tb_ein_kurve" in e.inspektor.listen
+    e.inspektor.listen["tb_ein_richtung"].set_selected(2)
+    yield 200
+    assert txt["tb_ein_richtung"] == "links"
+    e.gehe(txt["ab"] + 0.4)
+    foto(e, "42-textbewegung")
+    e.widerrufen()
+    e.widerrufen()
+    assert p.stand() == stand
+
+    # Marken: setzen, benennen, ziehen, anspringen, löschen
+    lw.grab_focus()
+    e.gehe(1.0)
+    taste("n")
+    yield 200
+    assert z.menue.get_mapped()
+    z.namensfeld.set_text("Einleitung")
+    z.namensfeld.emit("activate")
+    yield 300
+    assert [m["name"] for m in p.marken] == ["Einleitung"]
+    e.gehe(3.0)
+    e.p.neue_marke(3.4)
+    e.geaendert()
+    ziehe(z, (z.x(3.4), z.oben() + 6), -0.6 * z.massstab(), 0)
+    assert abs(p.marken[1]["t"] - 2.8) < 0.05, p.marken
+    lw.grab_focus()
+    taste("comma")
+    assert e.spieler.t == 1.0
+    taste("period")
+    assert e.spieler.t == p.marken[1]["t"]
+    foto(e, "41-marken")
+    ziehe(z, (z.x(1.0), z.oben() + 6), 0, 0)
+    yield 200
+    z.markenweg.emit("clicked")
+    yield 300
+    assert len(p.marken) == 1
+    while p.stand() != stand:
+        e.widerrufen()
+
+    # Klicks: Schalter ohne Klickdaten gesperrt, mit Grund
+    from liflow.inspektor import Klicks
+
+    def texte(w):
+        k = w.get_first_child()
+        while k:
+            if isinstance(k, (Gtk.Label, Gtk.Button)) and k.get_label():
+                yield k.get_label()
+            yield from texte(k)
+            k = k.get_next_sibling()
+    zugang, vorher = Klicks.zugang, (e.zeiger.klicks, e.zeiger.klicks_gesperrt)
+    e.waehle(None)
+    for klicks, gesperrt, frei, soll in (([], True, False, tr("Maus und Trackpad freigeben …")), ([], True, True, tr("Bei dieser Aufnahme wurden keine Klicks aufgezeichnet. Neue Aufnahmen enthalten sie.")),
+                                         ([], False, True, tr("In dieser Aufnahme gibt es keine Klicks.")), ([(1.0, 1)], False, True, None)):
+        e.zeiger.klicks, e.zeiger.klicks_gesperrt = klicks, gesperrt
+        Klicks.zugang = staticmethod(lambda f=frei: f)
+        ins.reiter.set_active_name("zeiger")
+        ins.fuelle()
+        alle = " ".join(texte(ins.inhalt))
+        assert soll in alle if soll else "Klicks fehlen" not in alle and "keine Klicks" not in alle, alle
+        if not frei:
+            yield 200
+            foto(e, "21-klicks-gesperrt")
+    Klicks.zugang = zugang
+    e.zeiger.klicks, e.zeiger.klicks_gesperrt = vorher
+    ins.reiter.set_active_name("video")
+
+    # Keyframes: Raute, Regler, Ziehen in der Vorschau, Rauten in der Zeitachse
+    from liflow import bewegung
+    stand, n = copy.deepcopy(p.stand()), len(p.zurueck)
+    m = clip("bild")
+    ab = m["ab"]
+    e.waehle(("clip", m["nr"]))
+    e.gehe(ab + 0.5)
+    feld(tr("Größe")).raute.knopf.emit("clicked")
+    assert [k["w"] for k in m["kf"]["groesse"]] == [m["groesse"]] and feld(tr("Größe")).raute.stand[2]
+    e.gehe(ab + 1.5)
+    assert not feld(tr("Größe")).raute.stand[2] and feld(tr("Größe")).raute.stand[3]
+    feld(tr("Größe")).setze(0.8)                                # legt hier den zweiten an
+    assert [round(k["t"] - m["von"], 3) for k in m["kf"]["groesse"]] == [0.5, 1.5] and feld(tr("Größe")).raute.stand[2]
+    e.gehe(ab + 1.0)
+    halb = (m["kf"]["groesse"][0]["w"] + 0.8) / 2
+    assert abs(feld(tr("Größe")).feld.wert - halb) < 1e-6 and abs(feld(tr("Größe")).schieber.get_value() - halb) < 0.02
+    feld(tr("Größe")).raute.davor.emit("clicked")
+    assert abs(e.spieler.t - ab - 0.5) < 1e-6
+    feld(tr("Größe")).raute.danach.emit("clicked")
+    assert abs(e.spieler.t - ab - 1.5) < 1e-6
+    ort = next(k for k in ins.rauten if k.namen == ("x", "y"))
+    ort.knopf.emit("clicked")
+    e.gehe(ab + 0.5)
+    x, y, b, h = lw.rechteck("clip", lw.gewaehlt()[1])
+    x0 = p.zur_zeit(m, e.spieler.t)["x"]
+    ziehe(lw, (x + b / 2, y + h / 2), 120, 40)              # Ziehen in der Vorschau schreibt den Keyframe an dieser Stelle
+    assert len(m["kf"]["x"]) == len(m["kf"]["y"]) == 2 and abs(m["kf"]["x"][0]["w"] - x0 - 120 / lw.kasten()[2]) < 1e-6 and m["kf"]["x"][1]["w"] == x0
+    x2 = lw.rechteck("clip", lw.gewaehlt()[1])[0]
+    assert abs(x2 - x - 120) < 0.5
+    e.gehe(ab + 1.0)
+    yield 300
+    foto(e, "19-keyframes")
+    e.waehle(None)
+    yield 200
+    pruefe_gleich(ab + 1.0)
+    # Zeitachse: anklicken springt, ziehen verschiebt alle Werte dieser Stelle, mehrere, kopieren, löschen
+    e.waehle(("clip", m["nr"]))
+
+    def rauten():
+        return [(q, x, y) for c, q, x, y in z.rauten() if c is m]
+    assert len(rauten()) == 2
+    q, x, y = rauten()[0]
+    assert z.treffer(x, y) == ("raute", ("clip", m["nr"], q))
+    ziehe(z, (x, y), 0, 0)
+    assert e.rauten == [q] and abs(e.spieler.t - ab - 0.5) < 1e-6
+    e.gehe(ab + 3)
+    ziehe(z, (x, y), -0.25 * z.massstab(), 0)
+    assert abs(bewegung.zeiten(m)[0] - m["von"] - 0.25) < 0.02 and len(m["kf"]["x"]) == 2, bewegung.zeiten(m)
+    e.gehe(ab + 1.1)
+    q, x, y = rauten()[1]
+    ziehe(z, (x, y), z.x(ab + 1.1) - x - 5, 0)
+    assert abs(bewegung.zeiten(m)[1] - m["von"] - 1.1) < 1e-6, bewegung.zeiten(m)               # an der Abspielposition eingerastet
+    e.rauten = bewegung.zeiten(m)
+    vor = bewegung.zeiten(m)
+    q, x, y = rauten()[1]
+    ziehe(z, (x, y), 1000, 0)                               # zusammen, höchstens bis zum Ende des Clips
+    nach = bewegung.zeiten(m)
+    assert abs(nach[1] - m["bis"]) < 1e-6 and abs((nach[1] - nach[0]) - (vor[1] - vor[0])) < 1e-6, nach
+    e.widerrufen()
+    m = clip("bild")
+    e.waehle(("clip", m["nr"]), bewegung.zeiten(m)[:1])
+    yield 200
+    foto(e, "20-rauten")
+    # Kurven: Auswahl, eigene Kurve mit Griffen, je Wert verschieden
+    e.waehle(("clip", m["nr"]))
+    e.gehe(ab + 0.6)
+    ku = ins.kurve
+    from liflow.bewegung import KURVEN
+    namen = [g[0] for g in ku.gruppen]
+    assert ku.get_visible() and namen[0] == tr("Alle Werte") and sorted(namen[1:]) == sorted([tr("Größe"), tr("Position")]), namen
+    n1 = len(p.zurueck)
+    ku.wahl.set_selected(list(KURVEN).index("linear"))
+    assert {n: v[0]["k"] for n, v in m["kf"].items()} == dict.fromkeys(m["kf"], "linear") and len(p.zurueck) == n1 + 1, (m["kf"], len(p.zurueck) - n1, e.rauten)
+    ku.fuer.set_selected(namen.index(tr("Größe")))
+    ku.wahl.set_selected(list(KURVEN).index("federn"))
+    assert (m["kf"]["groesse"][0]["k"], m["kf"]["x"][0]["k"]) == ("federn", "linear")
+    yield 100
+    ku.klappe.set_expanded(True)
+    yield 300
+    foto(e, "22-federn")
+    ku.fuer.set_selected(namen.index(tr("Position")))
+    ku.wahl.set_selected(list(KURVEN).index("eigen"))
+    assert m["kf"]["x"][0]["k"] == [0.0, 0.0, 1.0, 1.0]
+    v = ku.verlauf
+    yield 100
+    von, nach = v.ort(0, 0), v.ort(0.5, 1.3)
+    v.an(None, *von)
+    v.zieh(None, nach[0] - von[0], nach[1] - von[1])
+    v.aus()
+    k1 = m["kf"]["y"][0]["k"]
+    assert max(abs(a - b) for a, b in zip(k1, (0.5, 1.3, 1, 1))) < 0.002 and m["kf"]["groesse"][0]["k"] == "federn", k1
+    assert ku.wahl.get_selected() == list(KURVEN).index("eigen")
+    yield 100
+    foto(e, "23-eigene-kurve")
+    t0, t1 = (k["t"] for k in m["kf"]["x"][:2])
+    a, b = (k["w"] for k in m["kf"]["x"][:2])
+    e.gehe(ab + (t0 + t1) / 2 - m["von"])
+    e.waehle(None)
+    assert abs(p.zur_zeit(m, e.spieler.t)["x"] - a - (b - a) * bewegung.bezier(k1, 0.5)) < 1e-9
+    yield 200
+    pruefe_gleich(e.spieler.t)
+    e.waehle(("clip", m["nr"]), bewegung.zeiten(m)[:1])
+    ins.kurve.klappe.set_expanded(False)
+    e.rauten_kopieren()
+    e.gehe(ab + 0.7)
+    e.rauten_einfuegen()
+    assert len(bewegung.zeiten(m)) == 3 and len(m["kf"]["x"]) == 3 and abs(e.rauten[0] - m["von"] - 0.7) < 1e-6
+    anzahl = len(p.clips)
+    e.loeschen()
+    assert len(bewegung.zeiten(m)) == 2 and len(p.clips) == anzahl and not e.rauten
+    f = clip("film")                                        # am Zoom: Zahl ändern legt am Zoom an
+    zoom = p.effekte[0]
+    e.waehle(("effekt", zoom["nr"]))
+    e.gehe(p.stellen(zoom, zoom["von"] + 0.1)[0])
+    ins.rauten[0].knopf.emit("clicked")
+    e.gehe(p.stellen(zoom, zoom["von"] + 0.6)[0])
+    feld(tr("Größe")).setze(3)
+    assert len(zoom["kf"]["faktor"]) == 2 and zoom["kf"]["faktor"][1]["w"] == 3 and len([1 for c, *_r in z.rauten() if c is zoom]) >= 2
+    # Widerrufen behält die Auswahl, solange es den Clip gibt
+    v = clip("film")
+    e.waehle(("clip", v["nr"]))
+    e.aendere(v, "kontrast", 1.3)
+    e.widerrufen()
+    assert e.auswahl == ("clip", v["nr"]) and "kontrast" not in clip("film") and feld(tr("Größe")).schieber.get_value() == 1
+    e.werkzeug("text")
+    e.widerrufen()
+    assert e.auswahl is None
+    # Bewegung: Anfang und Ende auf einmal, dann nur das Ziel; danach „Zurück“
+    v = clip("film")
+    e.waehle(("clip", v["nr"]))
+    ins.reiter.set_active_name("video")
+    e.gehe(0.4)
+    n1 = len(p.zurueck)
+    assert not ins.bewegen[1].get_sensitive()
+    ins.bewegen[0].emit("clicked")
+    assert abs(e.spieler.t - 1.4) < 1e-6 and len(p.zurueck) == n1 + 1 and set(v["kf"]) == {"x", "y", "groesse", "dreh", "deckkraft"}, v["kf"]
+    feld(tr("Größe")).setze(2.0)
+    feld(tr("Sättigung")).setze(0.2)                            # gehört nicht zu den Hauptwerten und bewegt sich trotzdem mit
+    assert [(round(k["t"] - v["von"], 3), k["w"]) for k in v["kf"]["groesse"]] == [(0.4, 1.0), (1.4, 2.0)], v["kf"]["groesse"]
+    assert [(round(k["t"] - v["von"], 3), k["w"]) for k in v["kf"]["saettigung"]] == [(0.4, 1.0), (1.4, 0.2)], v["kf"]["saettigung"]
+    yield 200
+    foto(e, "24-bewegung")
+    assert not ins.kurve.klappe.get_expanded()
+    assert ins.kurve.namen()[:2] == ["x", "y"] and len(ins.kurve.namen()) == 6 and ins.get_width() <= 350, (ins.kurve.namen(), ins.get_width())
+    e.gehe(1.6)
+    ins.bewegen[1].emit("clicked")
+    assert [k["w"] for k in v["kf"]["groesse"]] == [1, 2, 2, 1] and [k["w"] for k in v["kf"]["saettigung"]] == [1, 0.2, 0.2, 1]
+    assert abs(e.spieler.t - 2.6) < 1e-6 and p.zur_zeit(v, 2.0)["groesse"] > 1.2
+    for c in [clip("kamera"), clip("text"), clip("ton"), p.effekte[0]]:                 # überall, auch dicht am Ende
+        e.waehle(("clip" if "spur" in c else "effekt", c["nr"]))
+        e.gehe(p.stellen(c, c["bis"] - 0.05)[0])
+        c.pop("kf", None)
+        ins.bewegen[0].emit("clicked")
+        t = bewegung.zeiten(c)
+        assert len(t) == 2 and c["von"] <= t[0] < t[1] <= c["bis"], (c["art"], t)
+    clip("text").pop("kf")
+    t = clip("text")
+    e.waehle(("clip", t["nr"]))
+    for r in ins.rauten:                                    # jede Raute lässt sich setzen und wieder löschen, auch Farben
+        r.knopf.emit("clicked")
+        assert set(r.namen) <= set(t["kf"]), r.namen
+        r.knopf.emit("clicked")
+    assert "kf" not in t
+    for c in list(p.clips):
+        for name in ("video", "ton", "text", "hinweis"):
+            e.waehle(("clip", c["nr"]))
+            ins.reiter.set_active_name(name)
+            for r in ins.rauten:
+                assert set(r.namen) <= p.beweglich(r.e)
+    p._setze(stand)
+    del p.zurueck[n:]
+    ins.reiter.set_active_name("video")
+    e.waehle(None)
+    e.geaendert()
+
+    # Text auf eine andere Spur, neue Spur ganz unten
+    c = clip("text")
+    n = len(p.spuren)
+    ziehe(z, mitte(c), 30, z.spur_y(n) + 10 - mitte(c)[1])
+    assert p.rang(c) == len(p.spuren) - 1 and c["ab"] > 0, (p.rang(c), c)
+    assert len(p.zurueck) == 1
+    e.widerrufen()
+    c = clip("text")
+    assert p.rang(c) == 0 and c["ab"] == 0
+    # auf eine vorhandene Spur
+    m = clip("bild")
+    ziehe(z, mitte(c), 0, mitte(m)[1] - mitte(c)[1])
+    assert clip("text")["spur"] == m["spur"]
+    yield 200
+    foto(e, "2-ueberlappung")
+    e.widerrufen()
+
+    # über das Filmende hinaus: der Clip bleibt unter dem Zeiger, danach passt sich der Maßstab an
+    c = [c for c in p.clips if c["art"] == "text"][-1]
+    x0, y0 = mitte(c)
+    fest = z.massstab()
+    z.zieh_an(None, x0, y0)
+    for dx in (100, 200, 300, 400):
+        z.zieh(None, dx, 0)
+        assert abs(mitte(c)[0] - x0 - dx) < 9, (dx, mitte(c)[0] - x0)       # höchstens der Fangabstand
+    z.zieh_aus()
+    assert z.massstab() < fest
+    e.widerrufen()
+
+    # Kamera lösen und allein verschieben; Film bleibt stehen
+    k = clip("kamera")
+    ziehe(z, mitte(k), 40, 0)
+    assert abs(clip("film")["ab"] - clip("kamera")["ab"]) < 1e-9 and clip("film")["ab"] > 0      # verbunden: alles wandert
+    e.widerrufen()
+    k = clip("kamera")
+    e.waehle(("clip", k["nr"]))
+    p.loesen(k)
+    e.geaendert()
+    ziehe(z, mitte(k), 60, 0)
+    assert k["ab"] > 0 and clip("film")["ab"] == 0
+    e.gehe(k["ab"] + 0.5)
+    yield 300
+    foto(e, "3-kamera-geloest")
+    # in der Vorschau verschieben und verkleinern
+    x, y, b, h = lw.rechteck("clip", k)
+    vor = dict(k)
+    ziehe(lw, (x + b / 2, y + h / 2), -150, -100)
+    assert k["x"] < vor["x"] and k["y"] < vor["y"], (vor, k)
+    x, y, b, h = lw.rechteck("clip", k)
+    ziehe(lw, lw.griffe("clip", k, (x, y, b, h))["groesse"], 50, 50)
+    x2, y2, b2, h2 = lw.rechteck("clip", k)
+    assert abs(x - x2) < 0.01 and abs(b2 - b - 50) < 1, (b, b2)
+    # Kürzen am linken Rand
+    f = clip("film")
+    _c, kx, ky, _b, _h = next(q for q in z.clipkaesten() if q[0] is f)
+    ziehe(z, (kx + 2, ky + 20), 50, 0)
+    assert f["ab"] > 0 and abs(clip("ton")["von"] - f["von"]) < 1e-9
+    e.widerrufen()
+    # Teilen, Löschen, neuer Text, Zoom
+    e.waehle(None)
+    e.gehe(2.0)
+    anzahl = len(p.clips)
+    e.werkzeug("teilen")
+    assert len(p.clips) == anzahl + 3                       # Film, Ton, Mikrofon; die Kamera ist gelöst
+    vor = p.laenge
+    e.loeschen()
+    assert p.laenge < vor
+    e.widerrufen()
+    e.werkzeug("text")
+    assert e.auswahl[0] == "clip" and p.clip(e.auswahl[1])["art"] == "text"
+    e.werkzeug("zoom")
+    assert e.auswahl[0] == "effekt"
+    for c in list(p.clips):                                 # jede Clipart hat ihre Einstellungen
+        e.waehle(("clip", c["nr"]))
+    e.waehle(None)
+    yield 300
+    foto(e, "4-am-ende")
+    stand = copy.deepcopy(p.stand())
+    while p.zurueck:
+        e.widerrufen()
+    while p.vor:
+        e.widerrufen(False)
+    assert p.stand() == stand
+
+    # Bildrate der Vorschau
+    while p.zurueck:
+        e.widerrufen()
+    yield from messen(e)
+    e.close()
+    yield 300
+
+
+def messen(e):
+    """Rechenzeit des Hauptablaufs je Bild beim Abspielen (verlässlich) und Bildrate (hängt davon ab, was der Rechner sonst tut)."""
+    e.waehle(None)
+    e.zeitleiste.queue_draw()
+    for _runde in range(3):
+        e.gehe(0)
+        yield 300
+        uhr, ein = e.get_frame_clock(), []
+        nr = uhr.connect("after-paint", lambda *_: ein.append((time.monotonic(), e.spieler.t)))
+        e.spielen()
+        while not e.spieler.laeuft:
+            yield 50
+        yield 200
+        ein.clear()
+        arbeit = time.thread_time()
+        yield min(4000, int(e.p.gesamt * 1000) - 500)
+        arbeit = time.thread_time() - arbeit
+        uhr.disconnect(nr)
+        e.halt()
+        ab = [(b[0] - a[0], round(b[1], 2)) for a, b in zip(ein, ein[1:])]
+        print(f"Abspielen: {arbeit / len(ein) * 1000:.1f} ms je Bild, {len(ab) / (ein[-1][0] - ein[0][0]):.1f} Bilder/s, über 34 ms: "
+              f"{[(round(a * 1000), t) for a, t in ab if a > 0.034]}")
+
+
+def main():
+    ordner = Path(os.environ["PROJEKT"]) if os.environ.get("PROJEKT") else hilfe.projekt(tr("Fenster"))
+    app = App()
+    app.register(None)
+    app.hold()
+    ergebnis = [1]
+    gang = ablauf(app, ordner)
+
+    def weiter():
+        try:
+            GLib.timeout_add(next(gang), weiter)
+        except StopIteration:
+            ergebnis[0] = 0
+            app.quit()
+        except Exception:
+            traceback.print_exc()
+            app.quit()
+        return False
+    GLib.idle_add(weiter)
+    GLib.timeout_add_seconds(110, app.quit)
+    app.connect("command-line", lambda *_: 0)
+    app.run([])
+    print("bestanden" if not ergebnis[0] else "NICHT bestanden")
+    os._exit(ergebnis[0])
+
+
+main()

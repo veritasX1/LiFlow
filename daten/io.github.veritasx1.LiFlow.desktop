@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Name=LiFlow
+Comment=Bildschirm aufnehmen, schneiden und exportieren
+Comment[en]=Record the screen, edit and export
+Comment[fr]=Enregistrer l’écran, monter et exporter
+Exec=@BIN@ %f
+Icon=io.github.veritasx1.LiFlow
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=Bildschirmaufnahme;Screencast;Video;Schnitt;Recorder;Editor;Enregistrement;Montage;
+StartupWMClass=io.github.veritasx1.LiFlow
+Actions=aufnahme;pause;
+
+[Desktop Action aufnahme]
+Name=Neue Aufnahme
+Name[en]=New recording
+Name[fr]=Nouvel enregistrement
+Exec=@BIN@ --umschalten
+
+[Desktop Action pause]
+Name=Aufnahme anhalten/fortsetzen
+Name[en]=Pause/resume recording
+Name[fr]=Pause/reprise de l’enregistrement
+Exec=@BIN@ --pause
