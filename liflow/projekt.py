@@ -1,4 +1,5 @@
 """Projekt: Ordner <name>.liflow mit der Aufnahme und projekt.json (Schnitt). Die Aufnahme selbst wird nie verändert.
+Ein neues, leeres Projekt hat keine erste Aufnahme: In seiner aufnahme.json steht „leer“. Was man später aufnimmt, liegt in weitere/.
 
 Zeiten in Sekunden. Alles auf der Zeitachse ist ein Clip auf einer Spur; spuren[0] liegt im Bild ganz vorn.
 Ein Clip beginnt bei „ab“ und zeigt den Abschnitt von–bis seiner Quelle; bei Text und Bild ist das nur eine Länge.
@@ -10,6 +11,7 @@ import json
 import math
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from .i18n import tr
@@ -19,7 +21,8 @@ FASSUNG = 2
 MIN_CLIP = 0.1
 SPURHOEHE = 48
 STANDARD = {"zeiger": 1.5, "zeiger_zeigen": True, "klicks": True, "rauschen": False, "leiser": False, "leiser_um": 0.7, "fps": 60,
-            "leinwand": None}                               # Ausschnitt [x, y, b, h] in Punkten der Aufnahme; None = ganz
+            "leinwand": None,                               # Ausschnitt [x, y, b, h] in Punkten der Aufnahme; None = ganz
+            "grund": None}                                  # [b, h] eines leer angelegten Projekts nach dem ersten Video; None = wie angelegt
 BILDRATEN = (24, 25, 30, 50, 60)
 FORMATE = {"16:9": 16 / 9, "9:16": 9 / 16, "1:1": 1.0, "4:3": 4 / 3}
 STANDARD_1 = {**STANDARD, "ton": 1.0, "mikrofon": 1.0, "kamera_zeigen": True, "kamera_groesse": 0.24, "kamera_x": 0.86,
@@ -116,7 +119,6 @@ class Projekt:
         self.ordner = Path(ordner)
         self.aufnahmen = {0: Aufnahme(self.ordner)}
         self.info = self.aufnahmen[0].info
-        self.aufnahme_b, self.aufnahme_h = self.info["breite"], self.info["hoehe"]
         self.werte = dict(STANDARD)
         datei = self.ordner / "projekt.json"
         daten = daten or (json.loads(datei.read_text()) if datei.exists() else None)
@@ -134,14 +136,67 @@ class Projekt:
                 if not alt.exists():
                     shutil.copy2(datei, alt)
             else:
-                dauer = filmdauer(self.film)
-                daten = {"dauer": dauer, "clips": [{"von": 0.0, "bis": dauer, "tempo": 1.0}], "effekte": [], "werte": {}}
+                dauer = 0.0 if self.leer else filmdauer(self.film)
+                daten = {"dauer": dauer, "clips": [] if self.leer else [{"von": 0.0, "bis": dauer, "tempo": 1.0}], "effekte": [], "werte": {}}
             self.dauer = daten["dauer"]
             self.marken = []
             self._umzug(daten)
             for t in self.aufnahmen[0].marken():
                 self._marke_roh(t)
             self.sichern()
+
+    # ---- Neu und leer ----
+    @classmethod
+    def neu(cls, ordner, breite=1920, hoehe=1080):
+        """Leeres Projekt anlegen."""
+        ordner = Path(ordner)
+        ordner.mkdir(parents=True)
+        (ordner / "aufnahme.json").write_text(json.dumps({
+            "leer": True, "name": ordner.name, "basis": 0, "breite": breite, "hoehe": hoehe, "kamera": False, "ton": False, "mikrofon": False,
+            "beginn": time.time()}))
+        return cls(ordner)
+
+    @property
+    def leer(self):
+        """Ohne erste Aufnahme angelegt; das bleibt so, auch wenn inzwischen etwas darin ist."""
+        return bool(self.info.get("leer"))
+
+    def unberuehrt(self):
+        """Leer angelegt und nie benutzt: kein Clip, keine Marke, nichts verstellt oder umbenannt und keine Datei dazugekommen."""
+        return self.leer and not (self.clips or self.effekte or self.marken) and self.werte == STANDARD and self.ordner.name == self.info.get("name") and \
+            all(d.is_dir() or d.name in ("aufnahme.json", "projekt.json") for d in self.ordner.rglob("*"))
+
+    def entferne_unberuehrtes(self):
+        """Löscht nur die beiden selbst angelegten Dateien; ein Ordner, in dem noch etwas liegt, bleibt stehen."""
+        if not self.unberuehrt():
+            return False
+        try:
+            for n in ("medien", "weitere"):
+                if (self.ordner / n).is_dir():
+                    (self.ordner / n).rmdir()
+            for n in ("projekt.json", "aufnahme.json"):
+                (self.ordner / n).unlink(missing_ok=True)
+            self.ordner.rmdir()
+        except OSError:
+            return False
+        return True
+
+    def _hat_bild(self):
+        return any(c["art"] in BILDER for c in self.clips)
+
+    def _grund_roh(self, b, h):
+        """Ein leer angelegtes Projekt übernimmt das Format des ersten Videos; sehr kleine werden auf 1080 Punkte vergrößert."""
+        if self.leer and not self.werte["leinwand"]:
+            m = 1080 / min(b, h) if min(b, h) < 720 else 1
+            self.werte["grund"] = [round(b * m / 2) * 2, round(h * m / 2) * 2]
+
+    @property
+    def aufnahme_b(self):
+        return (self.werte.get("grund") or (self.info["breite"],))[0]
+
+    @property
+    def aufnahme_h(self):
+        return (self.werte.get("grund") or (0, self.info["hoehe"]))[1]
 
     # ---- Leinwand: das Format des fertigen Films ----
     @property
@@ -211,7 +266,7 @@ class Projekt:
         self.nr = max((e["nr"] for e in alte + musik), default=0)
         self.effekte = [e for e in alte if e["art"] in EFFEKTE]
         self.clips, self.spuren = [], []
-        aufnahme = [a for a in AUFNAHME if a == "film" or self.info.get(a)]
+        aufnahme = [] if self.leer else [a for a in AUFNAHME if a == "film" or self.info.get(a)]
         for a in aufnahme:
             self.spuren.append({"nr": self.neue_nr()})
         spur = dict(zip(aufnahme, self.spuren))
@@ -615,7 +670,7 @@ class Projekt:
                 links.append(self._stueck(d, d["ab"], min(ende, a)))
             if danach >= MIN_CLIP or d["ab"] >= b - 1e-6:
                 rechts.append(self._stueck(d, max(d["ab"], b), ende))
-        if not links and not rechts:
+        if not links and not rechts and not self.leer:
             return False
         self.merken()
         belegt, gruppen = {d["nr"] for d in links}, {}
@@ -642,7 +697,7 @@ class Projekt:
     def loeschen(self, clips, luecke=False):
         """Clips mit Verbundenem entfernen. Nach einem Stück Aufnahme rückt der Rest nach, wenn dort sonst kein Film liegt."""
         weg = self.mit_verbundenen(clips if isinstance(clips, list) else [clips])
-        if len(weg) == len(self.clips):
+        if len(weg) == len(self.clips) and not self.leer:
             return False
         self.merken()
         self.clips = [d for d in self.clips if not any(d is w for w in weg)]
@@ -887,6 +942,8 @@ class Projekt:
         dauer, t, film = a.dauer, max(0.0, min(t, self.laenge)), self.film_bei(t)[0]
         if not (film and self.teilen(film, t)):
             self.merken()
+        if not self._hat_bild():
+            self._grund_roh(a.b, a.h)
         self.ruecke_roh(t, dauer)
         neu, gruppe, vorn = [], self.neue_nr(), None
         for art in AUFNAHME:
@@ -1026,7 +1083,7 @@ class Projekt:
 
     def untertitel_laden(self, liste):
         """Ersetzt alle Untertitel durch diese. Was nach dem Filmende käme, entfällt → Anzahl."""
-        ende = max((self.ende(c) for c in self.clips if c["art"] != "musik" and not c.get("untertitel")), default=0.0)
+        ende = max((self.ende(c) for c in self.clips if c["art"] != "musik" and not c.get("untertitel")), default=math.inf if self.leer else 0.0)
         neu = [(a, min(b, ende), t) for a, b, t in liste if a < ende - 0.05]
         if neu:
             self.merken()
@@ -1056,10 +1113,18 @@ class Projekt:
 
     def neues_medium(self, t, daten):
         daten = dict(daten)
-        art = daten.pop("typ")
+        art, masse, erstes = daten.pop("typ"), daten.pop("masse", None), self.leer and not self._hat_bild()
+        if art == "musik" and erstes:                       # noch kein Bild, an dessen Ende sie aufhören müsste
+            return self.neuer_clip(art, t, daten["dauer"], laut=0.5, **daten)
         if art == "musik":
             t = min(t, max(0.0, self.laenge - 0.5))
             return self.neuer_clip(art, t, max(0.2, min(daten["dauer"], self.laenge - t)), laut=0.5, **daten)
+        if erstes:                                          # füllt den Film und gibt ihm sein Format
+            c = self.neuer_clip(art, t, daten["dauer"] if art == "video" else 5.0, x=0.5, y=0.5, groesse=1.0, laut=1.0, **daten)
+            if art == "video" and masse:
+                self._grund_roh(*masse)
+                self.sichern()
+            return c
         b = min(0.5, 0.7 * self.hoehe / self.breite * daten["seite"])
         g = b * self.breite / einpassen(daten["seite"], self.breite, self.hoehe)[0]
         return self.neuer_clip(art, t, daten["dauer"] if art == "video" else 5.0, x=0.5, y=0.5, groesse=g, laut=1.0, **daten)

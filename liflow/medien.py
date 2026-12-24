@@ -69,7 +69,7 @@ def uebernehmen(projekt, datei):
     ff("-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='trunc(min(1920,iw*sar)/2)*2':-2,setsar=1," + filt, *code, "-g", "30", "-bf", "0", "-colorspace",
        "bt709", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(ordner / ziel), vor=vor, env=env)
     _t, dauer, ton, masse = pruefe(ordner / ziel)
-    return {"typ": typ, "datei": ziel, "dauer": dauer, "hat_ton": ton, "seite": masse[0] / masse[1]}
+    return {"typ": typ, "datei": ziel, "dauer": dauer, "hat_ton": ton, "seite": masse[0] / masse[1], "masse": masse}
 
 
 class Bildquellen:

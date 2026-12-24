@@ -10,7 +10,13 @@ Terminal=false
 Categories=AudioVideo;Video;Recorder;
 Keywords=Bildschirmaufnahme;Screencast;Video;Schnitt;Recorder;Editor;Enregistrement;Montage;
 StartupWMClass=io.github.veritasx1.LiFlow
-Actions=aufnahme;pause;
+Actions=neu;aufnahme;pause;
+
+[Desktop Action neu]
+Name=Neues Projekt
+Name[en]=New Project
+Name[fr]=Nouveau projet
+Exec=@BIN@ --neu
 
 [Desktop Action aufnahme]
 Name=Neue Aufnahme

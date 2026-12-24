@@ -116,7 +116,7 @@ class Abspielleiste(Gtk.CenterBox):
         mitte = Gtk.Box(spacing=4)
         self.spiel = knopf("media-playback-start-symbolic", tr("Abspielen (Leertaste)"), editor.spielen)
         self.uhr = Uhr()
-        self.aufnahme = knopf("media-record-symbolic", tr("Neue Aufnahme"), lambda: editor.get_application().zeige_start(editor))
+        self.aufnahme = knopf("media-record-symbolic", tr("Neue Aufnahme (Umschalt+Strg+R)"), lambda: editor.get_application().zeige_start(editor))
         self.aufnahme.add_css_class("aufnahme")
         for w in (knopf("media-skip-backward-symbolic", tr("Zum Anfang der Zeitleiste (Pos1)"), lambda: editor.gehe(0)),
                   knopf("media-skip-forward-symbolic", tr("Zum Ende der Zeitleiste (Ende)"), lambda: editor.gehe(editor.p.gesamt)),

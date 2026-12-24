@@ -1296,13 +1296,151 @@ def messen(e):
               f"{[(round(a * 1000), t) for a, t in ab if a > 0.034]}")
 
 
+def neue_projekte(app):
+    """Leeres Projekt: sofort da, nimmt alles an, geht wieder auf, hinterlässt unberührt nichts."""
+    from gi.repository import Adw
+    from liflow import ausgabe, einstellungen, umgebung
+    from liflow.medien import uebernehmen
+    ablage = umgebung.ablage()
+    assert "lf." in str(ablage), ablage
+    da = lambda: sorted(o.name for o in ablage.glob("*")) if ablage.exists() else []
+    einstellungen.WERTE["quellen_gefragt"] = True
+
+    def suche(w, gut):
+        k = w.get_first_child()
+        while k:
+            if gut(k):
+                return k
+            if g := suche(k, gut):
+                return g
+            k = k.get_next_sibling()
+    neu = lambda w: suche(w, lambda k: isinstance(k, Gtk.Button) and k.get_action_name() == "app.neu")
+    assert "<Control>n" in app.get_accels_for_action("app.neu")
+
+    app.zeige_start()
+    st = app.start
+    yield 500
+    foto(st, "n1-start")
+    assert neu(st), "Knopf im Startfenster fehlt"
+    ab = time.monotonic()
+    neu(st).emit("clicked")
+    print("  neues Projekt nach", round((time.monotonic() - ab) * 1000), "ms")
+    e, = app.editoren
+    assert app.start is None and len(da()) == 1 and e.p.leer and (e.p.breite, e.p.hoehe, e.p.werte["fps"]) == (1920, 1080, 60)
+    yield 900
+    foto(e, "n2-leer")
+    # nichts davon darf an einem leeren Projekt scheitern
+    for art in ("teilen", "zoom", "fokus", "pixel"):
+        e.werkzeug(art)
+    for tat in (e.spielen, lambda: e.spulen(1), lambda: e.spulen(-1), e.halt, e.einsprechen, e.export_dialog, e.standbild, e.kopieren, e.einfuegen, e.loeschen, e.bewegen, e.nichts,
+                e.alles_waehlen, lambda: e.kuerzen(True), lambda: e.markiere(True), lambda: e.markiere(False), lambda: e.gehe(3), lambda: e.gehe(0), e.widerrufen):
+        tat()
+        yield 30
+    assert not e.sprecher and not e.get_visible_dialog() and not e.p.clips
+    for reiter in ("video", "ton", "zeiger", "effekte", "text", "hinweis", "medien"):
+        e.inspektor.reiter.set_active_name(reiter)
+        yield 40
+    # Tasten: Strg+N bleibt für die App übrig, Umschalt+Strg+R nimmt auf
+    gerufen, echt = [], app.zeige_start
+    app.zeige_start = gerufen.append
+    strg, um = Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK
+    assert not e.taste(None, Gdk.KEY_n, 0, strg) and e.taste(None, Gdk.KEY_R, 0, strg | um) and not e.taste(None, Gdk.KEY_r, 0, strg) and gerufen == [e]
+    app.zeige_start = echt
+    # aus dem Schnittfenster ein zweites; unberührt geschlossen bleibt nichts zurück
+    assert neu(e), "Knopf im Schnittfenster fehlt"
+    app.do_command_line(type("Zeile", (), {"get_arguments": lambda self: ["liflow", "--neu"]})())      # Rechtsklick aufs Dock-Symbol
+    yield 500
+    zwei = app.editoren[1]
+    assert len(da()) == 2 and zwei.p.ordner != e.p.ordner
+    zwei.close()
+    e.close()
+    yield 500
+    assert da() == [] and app.editoren == [], da()
+
+    # Aufnahmefenster zu einem leeren Projekt: Die Aufnahme kommt ohne Zutun dort hinein
+    e = app.neues_projekt()
+    yield 500
+    app.zeige_start(e)
+    yield 200
+    assert app.start.einfuegen.get_active() and app.start.einfuegen.get_visible()
+    app.start.stapel.set_visible_child_name("zahl")             # im Countdown öffnet sich nichts
+    assert app.neues_projekt() is None
+    app.start.zurueck()
+    o = e.p.neuer_aufnahmeordner()
+    app.ziel = e, 0.0                                           # während dorthin aufgenommen wird, bleibt der Ordner
+    e.close()
+    yield 400
+    assert len(da()) == 1
+    app.ziel = None
+    o.mkdir(parents=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=1280x800:r=30:d=2", "-pix_fmt", "yuv420p", o / "aufnahme.mp4"], check=True)
+    (o / "aufnahme.json").write_text(json.dumps({"basis": 0, "breite": 1280, "hoehe": 800, "kamera": False, "ton": False, "mikrofon": False, "beginn": 0}))
+    e = app.oeffne(o.parent.parent)
+    yield 500
+    e.weitere_aufnahme(o, 0.0)
+    yield 900
+    assert (e.p.breite, e.p.hoehe) == (1280, 800) and abs(e.p.laenge - 2) < 0.1
+    strich_stimmt(e)
+    foto(e, "n3-aufnahme")
+    e.close()
+    yield 400
+    assert len(da()) == 1
+    e = app.oeffne(o.parent.parent)
+    yield 500
+    assert len(e.p.clips) == 1
+    e.waehle(("clip", e.p.clips[0]["nr"]))
+    e.loeschen()
+    yield 300
+    assert not e.p.clips and not e.p.unberuehrt()
+    e.close()
+    yield 400
+    assert len(da()) == 1, "gelöschter Inhalt: Der Ordner mit der Aufnahme bleibt"
+
+    # Hochkantvideo als Erstes, dann Text, Bild und Export
+    e = app.neues_projekt()
+    yield 400
+    hoch = e.p.ordner.parent.parent / "hoch.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1080x1920:r=30:d=2", "-f", "lavfi", "-i", "sine=d=2", "-pix_fmt", "yuv420p", hoch], check=True)
+    e.medium_holen(lambda _f: hoch, "hoch")
+    yield from warte_auf(lambda: e.p.clips, 20000)
+    yield 600
+    assert (e.p.breite, e.p.hoehe) == (1080, 1920) and e.p.clips[0]["groesse"] == 1.0
+    e.gehe(1.0)
+    e.werkzeug("text")
+    yield 500
+    foto(e, "n4-hochkant")
+    ziel = e.p.ordner.parent.parent / "neu.mp4"
+    ausgabe.im_eigenen_prozess(e.p, ziel, "720", 30, 25, lambda w: True)
+    m = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height,codec_type", "-of", "json", ziel], capture_output=True).stdout)["streams"]
+    assert (m[0]["width"], m[0]["height"], len(m)) == (720, 1280, 2), m
+    while e.p.zurueck:
+        e.widerrufen()
+        yield 100
+    assert (e.p.breite, e.p.hoehe) == (1920, 1080) and not e.p.clips
+    e.widerrufen(False)
+    yield 200
+    assert (e.p.breite, e.p.hoehe) == (1080, 1920)
+    e.close()
+    yield 400
+    app.zeige_start()
+    yield 400
+    assert len(app.start.zeilen) == 2, "beide Projekte stehen in der Liste"
+    foto(app.start, "n5-liste")
+
+
 def main():
+    if os.environ.get("ABLAUF") == "neu":
+        laufe(neue_projekte)
     ordner = Path(os.environ["PROJEKT"]) if os.environ.get("PROJEKT") else hilfe.projekt(tr("Fenster"))
+    laufe(lambda app: ablauf(app, ordner))
+
+
+def laufe(was):
     app = App()
     app.register(None)
     app.hold()
     ergebnis = [1]
-    gang = ablauf(app, ordner)
+    gang = was(app)
 
     def weiter():
         try:

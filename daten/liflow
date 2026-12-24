@@ -1,2 +1,3 @@
 #!/bin/sh
-PYTHONPATH="@ORT@${PYTHONPATH:+:$PYTHONPATH}" exec /usr/bin/python3 -m liflow "$@"
+# -P: keinen Programmcode aus dem Ordner laden, in dem man LiFlow startet
+PYTHONPATH="@ORT@${PYTHONPATH:+:$PYTHONPATH}" exec /usr/bin/python3 -P -m liflow "$@"

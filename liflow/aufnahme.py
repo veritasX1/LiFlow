@@ -581,7 +581,7 @@ def starte_prozess(ordner, ton, mikrofon, kamera, bereich=None, fenster=False, h
     env["LD_PRELOAD"] = str(umgebung.ZUSATZ)
     env["LIFLOW_ZEIGER"] = str(Path(ordner) / "zeiger.txt")
     env["PYTHONPATH"] = str(umgebung.HIER.parent)
-    arg = [sys.executable, "-m", "liflow.aufnahme", str(ordner)]
+    arg = [sys.executable, "-P", "-m", "liflow.aufnahme", str(ordner)]
     arg += ["--ton"] * bool(ton) + ["--mikrofon"] * bool(mikrofon) + (["--kamera", kamera] if kamera else [])
     arg += ["--bereich=" + ",".join(map(str, bereich))] if bereich else ["--fenster"] * bool(fenster)
     arg += ["--hoechstens", str(hoechstens)] if hoechstens else []

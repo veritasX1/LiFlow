@@ -20,6 +20,7 @@ from .i18n import tr
 from . import aufnahme, einstellungen, umgebung  # noqa: E402
 from .bereich import Bereich  # noqa: E402
 from .editor import Editor, in_papierkorb  # noqa: E402
+from .projekt import Projekt  # noqa: E402
 from .medienfenster import Einstellungen, frage_quellenhinweis  # noqa: E402
 
 ID = "io.github.veritasx1.LiFlow"
@@ -27,7 +28,9 @@ KUERZEL, PAUSE, MARKE = ((f"⇧⌘{n}" if (Path.home() / ".config/toshy").exists
 
 
 class Start(Adw.ApplicationWindow):
-    """Aufnahmefenster: Quellen wählen, roter Knopf, darunter die letzten Aufnahmen."""
+    """Aufnahmefenster: Quellen wählen, roter Knopf, darunter die letzten Projekte."""
+
+    fuer = None                                 # Schnittfenster, für das der Schalter „In das offene Projekt“ gilt
 
     def __init__(self, app):
         super().__init__(application=app, title="LiFlow", default_width=460, default_height=640)
@@ -67,9 +70,12 @@ class Start(Adw.ApplicationWindow):
         self.quelle.connect("notify::active-name", lambda *_: einstellungen.setze("quelle", self.quelle.get_active_name()))
         hilfe = Gtk.Label(label=tr("Beenden mit {KUERZEL} oder über das Symbol in der Menüleiste\nPause mit {PAUSE}, Marker hinzufügen mit {MARKE}", KUERZEL=KUERZEL, PAUSE=PAUSE, MARKE=MARKE), wrap=True, justify=Gtk.Justification.CENTER)
         hilfe.add_css_class("leise")
-        for w in (self.knopf, self.quelle, hilfe, quellen):
+        neu = Gtk.Button(child=Adw.ButtonContent(icon_name="document-new-symbolic", label=tr("Neues Projekt")), halign=Gtk.Align.CENTER, action_name="app.neu",
+                         tooltip_text=tr("Neues Projekt (Strg+N)"))
+        neu.add_css_class("pill")
+        for w in (self.knopf, self.quelle, hilfe, quellen, neu):
             kasten.append(w)
-        self.liste = Adw.PreferencesGroup(title=tr("Letzte Aufnahmen"))
+        self.liste = Adw.PreferencesGroup(title=tr("Letzte Projekte"))
         kasten.append(self.liste)
         self.zeilen = []
         self.stapel.add_named(Gtk.ScrolledWindow(child=kasten, hscrollbar_policy=Gtk.PolicyType.NEVER), "start")
@@ -109,16 +115,19 @@ class Start(Adw.ApplicationWindow):
     def fuer_projekt(self, editor):
         """editor: Schnittfenster, in dessen Projekt die Aufnahme auf Wunsch kommt, oder None."""
         self.einfuegen.set_visible(bool(editor))
+        if editor is not self.fuer:
+            self.fuer = editor
+            self.einfuegen.set_active(bool(editor) and not editor.p.clips)      # in ein leeres Projekt gehört sie auf jeden Fall
         if editor:
             self.einfuegen.set_subtitle(GLib.markup_escape_text(tr("„{name}“, am Abspielzeiger", name=editor.p.name)))
 
     def weg(self, ordner):
         if self.get_application().editor_fuer(ordner):
-            self.melde(tr("Diese Aufnahme ist gerade geöffnet."))
+            self.melde(tr("Dieses Projekt ist gerade geöffnet."))
         elif in_papierkorb(ordner):
             self.fuelle()
         else:
-            self.melde(tr("Die Aufnahme ließ sich nicht in den Papierkorb legen."))
+            self.melde(tr("Das Projekt ließ sich nicht in den Papierkorb legen."))
 
     def melde(self, text):
         self.meldungen.add_toast(Adw.Toast(title=text, timeout=5))
@@ -176,7 +185,7 @@ class App(Adw.Application):
     def __init__(self):
         super().__init__(application_id=ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.prozess = self.start = self.mikrofon = self.offen = self.ziel = None
-        self.pausiert = False
+        self.pausiert = self.verworfen = False
         self.editoren = []
 
     def do_startup(self):
@@ -188,10 +197,11 @@ class App(Adw.Application):
         css.load_from_path(str(umgebung.HIER / "style.css"))
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
         Gtk.Window.set_default_icon_name(ID)
-        for name, tat in (("pause", self.pause), ("beenden", self.stopp)):      # Knöpfe der Pausenmeldung
+        for name, tat in (("pause", self.pause), ("beenden", self.stopp), ("neu", self.neues_projekt)):      # die ersten beiden: Knöpfe der Pausenmeldung
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", lambda _a, _p, tat=tat: tat())
             self.add_action(a)
+        self.set_accels_for_action("app.neu", ["<Control>n", "<Super>n"])
 
     def do_command_line(self, zeile):
         arg = zeile.get_arguments()[1:]
@@ -200,6 +210,8 @@ class App(Adw.Application):
         elif "--marke" in arg:
             if self.prozess and not self.pausiert:
                 self.schreibe("marke")
+        elif "--neu" in arg:
+            self.neues_projekt()
         elif self.prozess:                  # Tastenkürzel oder Klick aufs Dock während der Aufnahme = beenden
             self.stopp()
         elif arg and arg[0].rstrip("/").endswith(".liflow"):
@@ -215,11 +227,33 @@ class App(Adw.Application):
         self.offen = editor or (self.offen if self.offen in self.editoren else None)
         if not self.start:
             self.start = Start(self)
-            self.start.connect("close-request", lambda *_: setattr(self, "start", None))
+            self.start.connect("close-request", self.start_zu)
         self.start.zurueck()
         self.start.fuer_projekt(self.offen)
         self.start.present()
         self.frage = frage_quellenhinweis(self.start)
+
+    @staticmethod
+    def freier_ordner(muster):
+        name = time.strftime(muster)
+        ordner, n = umgebung.ablage() / f"{name}.liflow", 2
+        while ordner.exists():
+            ordner = umgebung.ablage() / f"{name} ({n}).liflow"
+            n += 1
+        return ordner
+
+    def neues_projekt(self):
+        """Sofort ein leeres Projekt, ohne Rückfrage. Während einer Aufnahme und ihres Countdowns nicht: Das Fenster stünde im Film."""
+        if self.prozess or self.start and self.start.stapel.get_visible_child_name() == "zahl":
+            return None
+        try:
+            ordner = self.freier_ordner(tr("Projekt %d.%m.%Y %H.%M"))
+            Projekt.neu(ordner)
+        except OSError as fehler:
+            self.zeige_start()
+            self.start.melde(tr("Das Projekt lässt sich nicht anlegen: {fehler}", fehler=fehler.strerror))
+            return None
+        return self.oeffne(ordner, fragen=False)
 
     # ---- Aufnahme ----
     def mikrofon_an(self):
@@ -234,23 +268,21 @@ class App(Adw.Application):
     def nimm_auf(self, bereich=None, fenster=False):
         for e in self.editoren:
             e.halt()
-            if not fenster:
-                e.minimize()
-        self.ziel = None
+            if not fenster:                 # nicht verkleinern: Ein verkleinertes Fenster holt GNOME ohne Klick des Benutzers nicht zurück
+                e.set_visible(False)
+        self.ziel, self.verworfen = None, False
         if self.offen in self.editoren and self.start and self.start.einfuegen.get_active():
             self.ziel = self.offen, self.offen.spieler.t
-        name = time.strftime(tr("Aufnahme %d.%m.%Y %H.%M"))
-        self.ordner = umgebung.ablage() / f"{name}.liflow"
-        n = 2
-        while self.ordner.exists():
-            self.ordner = umgebung.ablage() / f"{name} ({n}).liflow"
-            n += 1
+        self.ordner = self.freier_ordner(tr("Aufnahme %d.%m.%Y %H.%M"))
         if self.ziel:
             self.ordner = self.ziel[0].p.neuer_aufnahmeordner()
         kam, w = aufnahme.kameras(), einstellungen.WERTE
         self.hold()
-        self.prozess = aufnahme.starte_prozess(self.ordner, w["ton"], w["mikrofon"],
-                                               kam[0][0] if kam and w["kamera"] else None, bereich, fenster, w["hoechstens"] * 60)
+        try:
+            self.prozess = aufnahme.starte_prozess(self.ordner, w["ton"], w["mikrofon"],
+                                                   kam[0][0] if kam and w["kamera"] else None, bereich, fenster, w["hoechstens"] * 60)
+        except OSError as fehler:
+            return self.fertig({"art": "fehler", "fehler": fehler.strerror})
         self.pausiert = False
         threading.Thread(target=self.hoere, args=(self.prozess,), daemon=True).start()
         return False
@@ -318,11 +350,43 @@ class App(Adw.Application):
         except OSError:
             pass
 
+    def zeige_editoren(self, vorn=None):
+        """Nach jeder Aufnahme, wie sie auch ausging: Kein Schnittfenster bleibt unsichtbar. vorn: dieses kommt nach vorn und wird aktiv."""
+        for e in self.editoren:
+            if e is not vorn and not e.get_visible():
+                e.set_visible(True)
+        if vorn:
+            self.nach_vorn(vorn)
+
+    def nach_vorn(self, w, noch=3, war=False):
+        """Nur ein neu gezeigtes Fenster lässt GNOME ohne Klick nach vorn, und die wieder gezeigten anderen können sich noch davorlegen.
+        Darum gut eine Sekunde lang nachsehen (w: Schnitt- oder Startfenster). War es schon vorn, dann nur noch gegen eigene Fenster: Alles andere hat der Benutzer gewählt."""
+        eigene = [x for x in (*self.editoren, self.start) if x]
+        if w not in eigene or self.prozess:
+            return False
+        if not w.is_active() and (not war or any(x.is_active() for x in eigene)):
+            w.set_visible(False)
+            w.present()
+        if noch > 1:
+            GLib.timeout_add(600, self.nach_vorn, w, noch - 1, war or w.is_active())
+        return False
+
+    def start_zu(self, *_):
+        """Startfenster geschlossen; läuft gerade der Countdown, ist die Aufnahme damit abgesagt."""
+        start, self.start = self.start, None
+        if start and start.rest:
+            start.rest = 0
+            self.mikrofon_aus()
+            if self.prozess:                # Fensteraufnahme: wartet auf das Ende des Countdowns
+                self.verworfen = True
+                self.schreibe("stopp")
+
     def fertig(self, m):
         self.prozess, self.pausiert = None, False
         self.withdraw_notification("pause")
         self.mikrofon_aus()
         ziel, self.ziel = self.ziel, None
+        self.zeige_editoren(ziel[0] if ziel and ziel[0] in self.editoren and m["art"] == "fertig" else None)
         if m["art"] == "fertig":
             if self.start:
                 self.start.close()
@@ -330,18 +394,22 @@ class App(Adw.Application):
             if ziel and ziel[0] in self.editoren:
                 e = ziel[0]
                 e.weitere_aufnahme(self.ordner, ziel[1])
-                e.present()
             else:                           # das Schnittfenster ist inzwischen zu: die Aufnahme liegt trotzdem in ihrem Projekt
                 e = self.oeffne(ziel[0].p.ordner if ziel else self.ordner)
+                if e:
+                    GLib.timeout_add(600, self.nach_vorn, e, 2)
                 if ziel and e:
                     e.weitere_aufnahme(self.ordner, ziel[1])
             if m["fehler"] and e:
                 e.fehler(tr("Aufnahme vorzeitig beendet"), m["fehler"])
-        elif m["art"] == "abbruch":
-            self.zeige_start()
+        elif m["art"] == "abbruch" or self.verworfen:
+            if not self.verworfen:
+                self.zeige_start()
+                GLib.timeout_add(600, self.nach_vorn, self.start, 2)
             shutil.rmtree(self.ordner, ignore_errors=True)       # noch nichts aufgenommen
         else:
             self.zeige_start()
+            GLib.timeout_add(600, self.nach_vorn, self.start, 2)
             self.start.melde(tr("Aufnahme nicht möglich: {value}", value=m['fehler']))
             if self.ordner.exists() and not (self.ordner / "aufnahme.json").exists():
                 in_papierkorb(self.ordner)
@@ -352,21 +420,22 @@ class App(Adw.Application):
     def editor_fuer(self, ordner):
         return next((e for e in self.editoren if e.p.ordner == Path(ordner)), None)
 
-    def oeffne(self, ordner):
+    def oeffne(self, ordner, fragen=True):
         e = self.editor_fuer(ordner)
         if not e:
             try:
                 e = Editor(self, ordner)
             except Exception as fehler:
                 self.zeige_start()
-                self.start.melde(tr("Die Aufnahme lässt sich nicht öffnen: {fehler}", fehler=fehler))
+                self.start.melde(tr("Das Projekt lässt sich nicht öffnen: {fehler}", fehler=fehler))
                 return None
             self.editoren.append(e)
         if self.start:
             self.start.close()
             self.start = None
         e.present()
-        self.frage = frage_quellenhinweis(e)
+        if fragen:
+            self.frage = frage_quellenhinweis(e)
         return e
 
     def editor_zu(self, e):

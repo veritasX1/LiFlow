@@ -52,6 +52,8 @@ class Editor(Adw.ApplicationWindow):
         self.zeitleiste = Zeitleiste(self)
         self.bauen()
         self.waehle(None)
+        if not self.p.clips:                    # womit man anfangen kann
+            self.inspektor.reiter.set_active_name("medien")
         self.geaendert(sichern=False)
         tasten = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         tasten.connect("key-pressed", self.taste)
@@ -68,7 +70,8 @@ class Editor(Adw.ApplicationWindow):
         self.zurueck.connect("clicked", lambda *_: self.widerrufen())
         self.vor = Gtk.Button(icon_name="edit-redo-symbolic", tooltip_text=tr("Wiederholen (Umschalt+Strg+Z)"))
         self.vor.connect("clicked", lambda *_: self.widerrufen(False))
-        for k in (self.zurueck, self.vor):
+        neu = Gtk.Button(icon_name="document-new-symbolic", tooltip_text=tr("Neues Projekt (Strg+N)"), action_name="app.neu")
+        for k in (neu, self.zurueck, self.vor):
             kopf.pack_start(k)
         self.titel = Gtk.EditableLabel(text=self.p.name, tooltip_text=tr("Projekt umbenennen"), halign=Gtk.Align.CENTER)
         self.titel.connect("notify::editing", self.umbenennen)
@@ -321,6 +324,8 @@ class Editor(Adw.ApplicationWindow):
         if self.spieler.laeuft or self.spieler.warten:
             self.halt()
             return
+        if not self.p.clips:
+            return
         self.spieler.start(tempo, stumm)
         if self.takt_nr is None:
             self.takt_nr = self.add_tick_callback(self.takt)
@@ -340,6 +345,8 @@ class Editor(Adw.ApplicationWindow):
             self.halt()
             return
         self.halt()
+        if self.leer_gemeldet():
+            return
 
         def zeige(n):
             self.zaehler.set_visible(n is not None)
@@ -401,6 +408,8 @@ class Editor(Adw.ApplicationWindow):
         return [c for nr in (a[1], *self.mehr) if (c := self.p.clip(nr))] if a and a[0] == "clip" else []
 
     def alles_waehlen(self):
+        if not self.p.clips:
+            return
         c = (self.gewaehlte() or self.p.gestapelt()[::-1])[0]
         self.waehle(("clip", c["nr"]), mehr=[d["nr"] for d in self.p.clips if d is not c])
 
@@ -956,7 +965,7 @@ class Editor(Adw.ApplicationWindow):
             tat = {"z": lambda: self.widerrufen(not gross), "c": self.kopieren, "x": lambda: self.kopieren(True),
                    "v": self.einstellungen_einfuegen if gross else self.einfuegen, "a": self.alles_waehlen,
                    "e": self.export_dialog, "w": self.close,
-                   "n": lambda: self.get_application().zeige_start(self)}.get(k)
+                   "r": (lambda: self.get_application().zeige_start(self)) if gross else None}.get(k)       # Strg+N gilt in der ganzen App
         else:
             tat = {"space": self.spielen, "Delete": lambda: self.loeschen(gross), "BackSpace": lambda: self.loeschen(gross),
                    "Left": lambda: self.gehe(self.spieler.t - (1 if gross else 1 / self.p.werte["fps"])),
@@ -1032,8 +1041,15 @@ class Editor(Adw.ApplicationWindow):
         self.set_focus(None)
         self.neu_zeichnen()
 
+    def leer_gemeldet(self):
+        if not self.p.clips:
+            self.melde(tr("Das Projekt ist noch leer."))
+        return not self.p.clips
+
     def export_dialog(self):
         self.halt()
+        if self.leer_gemeldet():
+            return
         d = Adw.Dialog(title=tr("Exportieren"), content_width=400)
         gruppe = Adw.PreferencesGroup()
 
@@ -1160,7 +1176,10 @@ class Editor(Adw.ApplicationWindow):
         self.spieler.zu()
         self.leinwand.zu()
         self.zeitleiste.bilder.zu()
-        GLib.idle_add(self.get_application().editor_zu, self)
+        app = self.get_application()
+        if not (app.ziel and app.ziel[0] is self):          # dorthin wird gerade aufgenommen
+            self.p.entferne_unberuehrtes()
+        GLib.idle_add(app.editor_zu, self)
         return False
 
 

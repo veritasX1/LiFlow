@@ -1395,6 +1395,102 @@ H: Handlers=mouse3 event20
         self.assertAlmostEqual(filmdauer(ziel), p.gesamt, delta=0.05)
         self.assertEqual(p.stand(), Projekt(ALT).stand())
 
+    # ---- Start ----
+    def test_kein_fremder_code_aus_dem_startordner(self):
+        """Startskript, Aufnahme und Export laden nichts aus dem Ordner, in dem man LiFlow startet."""
+        import os
+        from unittest import mock
+        from liflow import VERSION, aufnahme
+        falle, wurzel = hilfe.ORT / "falle", Path(__file__).resolve().parent.parent
+        shutil.rmtree(falle, ignore_errors=True)
+        (falle / "liflow").mkdir(parents=True)
+        for d in ("json.py", "gi.py", "liflow/__init__.py", "liflow/__main__.py", "liflow/aufnahme.py", "liflow/ausgabe.py"):
+            (falle / d).write_text("print('FREMD')\nraise SystemExit(9)\n")
+        skript = hilfe.ORT / "liflow-start"
+        skript.write_text((wurzel / "daten/liflow").read_text().replace("@ORT@", str(wurzel)))
+        rein = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        lauf = lambda arg, env: subprocess.run(arg, env=env, cwd=falle, capture_output=True, text=True, timeout=60)
+        self.assertIn("FREMD", lauf([sys.executable, "-m", "liflow"], rein).stdout)       # die Falle greift
+        e = lauf(["sh", skript, "--version"], rein)
+        self.assertEqual((e.returncode, e.stdout.strip()), (0, f"LiFlow {VERSION}"), e.stderr)
+        with mock.patch.dict(os.environ, rein, clear=True), mock.patch("subprocess.Popen") as start:
+            aufnahme.starte_prozess(hilfe.ORT / "nie", False, False, None)
+        arg = start.call_args.args[0]                   # nur die Hilfe zeigen lassen, nichts aufnehmen
+        e = lauf([*arg[:arg.index("liflow.aufnahme") + 1], "--help"], start.call_args.kwargs["env"])
+        self.assertEqual(e.returncode, 0, e.stdout + e.stderr)
+        self.assertIn("--mikrofon", e.stdout)
+        p, ziel, hier = frisch(), hilfe.ORT / "falle.png", os.getcwd()
+        os.chdir(falle)
+        try:
+            with mock.patch.dict(os.environ, rein, clear=True):
+                ausgabe.im_eigenen_prozess(p, ziel, "360", 30, 16, lambda w: True, {"zeit": 0.5})
+        finally:
+            os.chdir(hier)
+        self.assertTrue(ziel.exists())
+
+    # ---- Leer angelegt ----
+    def leer(self, name):
+        shutil.rmtree(hilfe.ORT / f"{name}.liflow", ignore_errors=True)
+        return Projekt.neu(hilfe.ORT / f"{name}.liflow")
+
+    def test_leer_angelegt(self):
+        p = self.leer("Leer")
+        self.assertEqual((p.clips, p.spuren, p.laenge, p.gesamt, p.breite, p.hoehe, p.format()), ([], [], 0, 0, 1920, 1080, "original"))
+        self.assertTrue(p.unberuehrt() and Projekt(p.ordner).unberuehrt())
+        (p.ordner / "projekt.json").unlink()                # auch ohne Schnittdatei geht es auf
+        self.assertEqual(Projekt(p.ordner).clips, [])
+        self.assertTrue(p.entferne_unberuehrtes())
+        self.assertFalse(p.ordner.exists())
+        with self.assertRaises(FileExistsError):
+            self.leer("Leer")
+            Projekt.neu(hilfe.ORT / "Leer.liflow")
+
+    def test_leer_nichts_wird_geloescht(self):
+        """Alles, was jemand getan haben kann, hält den Ordner fest."""
+        def fremde_datei(p):
+            (p.ordner / "medien").mkdir()
+            (p.ordner / "medien/x.png").write_text("x")
+        for nr, tat in enumerate((lambda p: p.neuer_text(0), lambda p: p.neue_marke(0), lambda p: p.werte.update(fps=30), fremde_datei,
+                                  lambda p: (p.ordner / "notiz.txt").write_text("x"),
+                                  lambda p: setattr(p, "ordner", p.ordner.rename(hilfe.ORT / "Umbenannt.liflow")))):
+            p = self.leer(f"Halt{nr}")
+            tat(p)
+            self.assertFalse(p.entferne_unberuehrtes(), nr)
+            self.assertTrue((p.ordner / "aufnahme.json").exists() and (p.ordner / "projekt.json").exists(), nr)
+            shutil.rmtree(p.ordner)
+        frisch()
+        p = Projekt(NEU)
+        p.clips = []
+        self.assertFalse(p.entferne_unberuehrtes())         # ein Projekt mit eigener Aufnahme nie
+        frisch()
+
+    def test_leer_inhalt(self):
+        p = self.leer("Inhalt")
+        m = p.neues_medium(0, {"typ": "musik", "datei": "m.m4a", "dauer": 10.0})
+        self.assertAlmostEqual(p.laenge_von(m), 10)         # ohne Bild gibt es kein Ende, an dem Musik aufhört
+        self.assertEqual((p.breite, p.hoehe), (1920, 1080))
+        v = p.neues_medium(0, {"typ": "video", "datei": "v.mp4", "dauer": 4.0, "hat_ton": True, "seite": 640 / 360, "masse": (640, 360)})
+        self.assertEqual((p.breite, p.hoehe, v["groesse"]), (1920, 1080, 1.0))      # kleines Video: gleiches Seitenverhältnis, größer
+        self.assertNotIn("masse", v)
+        h = p.neues_medium(1, {"typ": "video", "datei": "v.mp4", "dauer": 4.0, "hat_ton": True, "seite": 9 / 16, "masse": (1080, 1920)})
+        self.assertEqual((p.breite, p.hoehe), (1920, 1080))                         # nur das erste bestimmt
+        self.assertLess(h["groesse"], 1)
+        self.assertEqual(Projekt(p.ordner).stand(), p.stand())
+        self.assertTrue(p.loeschen(list(p.clips)))                                  # hier darf auch der letzte Clip weg
+        self.assertEqual(p.clips, [])
+        p.widerrufen()
+        self.assertEqual(len(p.clips), 3)
+        self.assertTrue(p.bereich_loeschen(0, 20))
+        self.assertEqual(p.untertitel_laden([(0.0, 2.0, "a"), (50.0, 52.0, "b")]), 2)
+        shutil.rmtree(p.ordner)
+        p = self.leer("Hoch")
+        p.neues_medium(0, {"typ": "video", "datei": "v.mp4", "dauer": 4.0, "hat_ton": False, "seite": 9 / 16, "masse": (1080, 1920)})
+        self.assertEqual((p.breite, p.hoehe), (1080, 1920))
+        p.zuschneiden_roh(p.format_ausschnitt("1:1"))
+        self.assertEqual((p.breite, p.hoehe), (1080, 1080))
+        p.widerrufen()
+        self.assertEqual((p.breite, p.hoehe), (1920, 1080))
+
 
 if __name__ == "__main__":
     unittest.main()

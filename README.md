@@ -2,11 +2,12 @@
 
 **Deutsch** · [English](README.en.md) · [Français](README.fr.md)
 
-Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.0.1.
+Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.1.
 
 ![Schnittfenster mit Vorschau und Spuren](docs/bilder/schnitt-de.png)
 
 - **Aufnehmen:** Bildschirm, Fenster oder Bereich wählen und roten Knopf drücken, oder Umschalt+Strg+6. Pause mit Umschalt+Strg+7, beenden mit Umschalt+Strg+6 oder dem orangen Symbol oben, auf Wunsch von selbst nach einer Zeit. Danach öffnet sich das Schnittfenster. Der rote Knopf neben „Abspielen“ dort nimmt weiter auf, auch in das offene Projekt hinein.
+- **Neues Projekt:** Strg+N, der Knopf „Neues Projekt“ oder ein Rechtsklick aufs Dock-Symbol öffnet sofort ein leeres Projekt (1920 × 1080, 60 Bilder/s). Das erste Video oder die erste Aufnahme darin gibt das Format vor. Bleibt es unberührt, verschwindet es beim Schließen wieder. Umschalt+Strg+R nimmt weiter auf.
 - **Spuren:** Bildschirmaufnahme, Kamera, Audio, Texte, Bilder, Videos und Musik sind Clips auf eigenen Spuren: frei verschieben, auch zwischen Spuren, kürzen, teilen, überlappen. Die oberste Spur liegt im Bild vorn. Kamera und Audio hängen an der Aufnahme, bis man die Verbindung löst.
 - **Schneiden:** Clip an Abspielposition teilen (T), vom Anfang oder Ende bis Abspielzeiger kürzen (W, E), Bereich auswählen (I, O) und mit Entf lückenlos entfernen oder mit Umschalt+Entf löschen, sodass die Lücke bleibt, spulen (J, K, L), mehrere Clips auswählen (Umschalt-Klick, Aufziehen, Strg+A), kopieren und Eigenschaften einsetzen (Umschalt+Strg+V), alles auch per Rechtsklick. Zoom (Z), Textfeld (X), Pfeil und Formen (H), Callout (F), Verpixeln (P), Medien (M).
 - **Gestalten:** Größe, Lage, Drehung, Beschnitt, Schlagschatten und Farbe je Clip; Titel mit eigener Schrift und Zierlinie; Arbeitsbereich 16:9, 9:16, 1:1, 4:3 oder benutzerdefiniert.

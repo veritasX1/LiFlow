@@ -102,7 +102,7 @@ class Zeitleiste(Gtk.DrawingArea):
         self.set_content_height(self.hoehe())
 
     def einpassen(self):
-        return max(1.0, (getattr(self, "sichtbar", 800) - 2 * RAND) / max(0.5, self.p.gesamt))
+        return max(1.0, (getattr(self, "sichtbar", 800) - 2 * RAND) / max(0.5, self.p.gesamt or 10))
 
     def massstab(self):
         if self.zug and self.gemerkt:                   # beim Ziehen fest, sonst rutscht der Clip unter dem Zeiger weg
@@ -321,7 +321,7 @@ class Zeitleiste(Gtk.DrawingArea):
     def lineal(self, cr, B):
         pps = self.massstab()
         schritt = next((s for s in (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600) if s * pps >= 64), 1200)
-        for i in range(int(self.p.gesamt / schritt) + 2):
+        for i in range(int((self.p.gesamt or 10) / schritt) + 2):
             t = i * schritt
             x = round(self.x(t)) + 0.5
             if x > B:

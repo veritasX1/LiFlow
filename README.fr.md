@@ -2,11 +2,12 @@
 
 [Deutsch](README.md) · [English](README.en.md) · **Français**
 
-Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). Version 1.0.1.
+Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). Version 1.1.
 
 ![Éditeur avec aperçu et pistes](docs/bilder/schnitt-fr.png)
 
 - **Enregistrer :** choisissez un écran, une fenêtre ou une zone et appuyez sur le bouton rouge, ou sur Maj+Ctrl+6. Pause avec Maj+Ctrl+7, arrêt avec Maj+Ctrl+6 ou le symbole orange en haut, ou automatiquement après une durée choisie. L’éditeur s’ouvre ensuite. Le bouton rouge à côté de la lecture permet d’enregistrer encore, aussi dans le projet ouvert.
+- **Nouveau projet :** Ctrl+N, le bouton « Nouveau projet » ou un clic droit sur l’icône du dock ouvre aussitôt un projet vide (1920 × 1080, 60 images/s). La première vidéo ou le premier enregistrement en fixe le format. S’il reste inutilisé, il disparaît à la fermeture. Maj+Ctrl+R enregistre encore.
 - **Pistes :** enregistrement d’écran, caméra, audio, textes, images, vidéos et musique sont des clips sur leurs propres pistes : déplacez-les librement, même d’une piste à l’autre, raccourcissez, divisez, superposez. La piste du haut est au premier plan. La caméra et l’audio restent liés à l’enregistrement tant que vous ne les dissociez pas.
 - **Monter :** diviser le clip au niveau du défileur (T), supprimer le début ou la fin jusqu’au défileur (W, E), sélectionner une étendue (I, O) et la supprimer avec comblement (Suppr) ou en laissant l’intervalle (Maj+Suppr), naviguer (J, K, L), sélectionner plusieurs clips (Maj-clic, cadre, Ctrl+A), copier et coller les propriétés (Maj+Ctrl+V) ; tout aussi par clic droit. Zoom (Z), zone de texte (X), flèche et formes (H), mise en évidence (F), pixeliser (P), média (M).
 - **Mettre en forme :** taille, position, rotation, recadrage, ombre portée et couleur par clip ; titres avec police et filet décoratif ; canevas 16:9, 9:16, 1:1, 4:3 ou personnalisé.

@@ -362,11 +362,14 @@ class Inspektor(Gtk.Box):
         self.schalter(tr("Mauszeiger anzeigen"), w, "zeiger_zeigen")
         self.regler(tr("Größe"), w, "zeiger", 0.5, 5, MAL, 0.1, anfang=ZEIGER["zeiger"])
         zeile = self.schalter(tr("Klick-Effekt"), w, "klicks")
-        z = self.ed.zeiger
-        if z.klicks:
+        filme = [c for c in self.p.clips if c["art"] == "film"]
+        if not filme and self.p.leer:
+            return
+        alle = [self.ed.zeiger.zu(c.get("still", c["von"]))[0] for c in filme] or [self.ed.zeiger]
+        if any(z.klicks for z in alle):
             return
         zeile.set_sensitive(False)
-        if not z.klicks_gesperrt:
+        if not all(z.klicks_gesperrt for z in alle):
             self.hinweis(tr("In dieser Aufnahme gibt es keine Klicks."))
         elif Klicks.zugang():
             self.hinweis(tr("Bei dieser Aufnahme wurden keine Klicks aufgezeichnet. Neue Aufnahmen enthalten sie."))

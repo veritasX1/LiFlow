@@ -288,8 +288,8 @@ def im_eigenen_prozess(projekt, ziel, groesse, fps, qp, fortschritt, wahl=None):
     Der Stand von jetzt gilt; Weiterschneiden stört den Export nicht."""
     stand = umgebung.cache() / f"stand-{time.time_ns()}.json"
     stand.write_text(json.dumps(projekt.daten()))
-    p = subprocess.Popen([sys.executable, "-m", "liflow.ausgabe", str(projekt.ordner), str(stand), str(ziel), groesse, str(fps), str(qp), json.dumps(wahl or {})],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=str(umgebung.HIER.parent))
+    p = subprocess.Popen([sys.executable, "-P", "-m", "liflow.ausgabe", str(projekt.ordner), str(stand), str(ziel), groesse, str(fps), str(qp), json.dumps(wahl or {})],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": str(umgebung.HIER.parent)})
     letzte = {"fehler": tr("Der Export wurde unerwartet beendet.")}
     try:
         for zeile in p.stdout:

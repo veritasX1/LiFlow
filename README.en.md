@@ -2,11 +2,12 @@
 
 [Deutsch](README.md) · **English** · [Français](README.fr.md)
 
-Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.0.1.
+Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.1.
 
 ![Editor with preview and tracks](docs/bilder/schnitt-en.png)
 
 - **Record:** choose a screen, window or area and press the red button, or Shift+Ctrl+6. Pause with Shift+Ctrl+7, stop with Shift+Ctrl+6 or the orange symbol at the top, or automatically after a set time. The editor then opens. The red button next to Play records more, also into the open project.
+- **New project:** Ctrl+N, the “New Project” button or a right click on the dock icon opens an empty project at once (1920 × 1080, 60 fps). The first video or recording in it sets the format. If left untouched, it disappears again when closed. Shift+Ctrl+R records more.
 - **Tracks:** screen recording, camera, audio, text, images, videos and music are clips on their own tracks: move them freely, also between tracks, trim, split, overlap. The top track is in front. Camera and audio stay attached to the recording until you unlink them.
 - **Edit:** split clip at playhead (T), trim front or end to scrubber (W, E), select a range (I, O) and ripple delete it with Delete, or delete it with Shift+Delete and keep the gap, shuttle (J, K, L), select several clips (Shift-click, drag, Ctrl+A), copy, and paste properties (Shift+Ctrl+V); all of it by right click too. Zoom (Z), text box (X), arrow and shapes (H), callout (F), pixelate (P), media (M).
 - **Design:** size, position, rotation, crop, drop shadow and color per clip; titles with their own font and accent line; canvas 16:9, 9:16, 1:1, 4:3 or custom.
