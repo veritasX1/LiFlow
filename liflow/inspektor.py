@@ -13,10 +13,13 @@ from .kurvenfenster import Kurvenwahl
 from .projekt import BILDER, EFFEKTE, FORMEN, STRICHE, TEXT, TEXTSTUECKE, UEBERGAENGE, endlos, vorgabe, wert
 from .zeitleiste import CLIPFARBEN, NAMEN, clipfarbe
 
-REITER = (("video", tr("Video"), "video-x-generic-symbolic"), ("ton", tr("Ton"), "audio-speakers-symbolic"),
-          ("zeiger", tr("Zeiger"), "find-location-symbolic"), ("effekte", tr("Effekte"), "zoom-in-symbolic"),
-          ("text", tr("Text"), "insert-text-symbolic"), ("hinweis", tr("Hinweise"), "document-edit-symbolic"),
+REITER = (("video", tr("Video"), "video-x-generic-symbolic"), ("ton", tr("Audio"), "audio-speakers-symbolic"),
+          ("zeiger", tr("Mauszeiger"), "find-location-symbolic"), ("effekte", tr("Effekte"), "zoom-in-symbolic"),
+          ("text", tr("Text"), "insert-text-symbolic"), ("hinweis", tr("Anmerkungen"), "document-edit-symbolic"),
           ("medien", tr("Medien"), "folder-pictures-symbolic"))
+# Wo der volle Name nicht passt, steht die Kurzform, der volle im Tooltip
+KURZ = {tr("Aufbau-Animation"): tr("Aufbau@@kurz"), tr("Abbau-Animation"): tr("Abbau@@kurz"), tr("Eckenrundung"): tr("Rundung@@kurz"),
+        tr("Kurventyp"): tr("Kurve@@kurz")}
 ZEIGER = {"zeiger": 1.5}
 
 
@@ -205,7 +208,7 @@ class Inspektor(Gtk.Box):
             while k:
                 k.set_sensitive(False)
                 k = k.get_next_sibling()
-            self.knopf(tr("Entsperren"), self.ed.sperren, aendert=False)
+            self.knopf(tr("Clip entsperren"), self.ed.sperren, aendert=False)
             self.inhalt.reorder_child_after(self.inhalt.get_last_child(), None)
             return
         if self.ed.mehr:
@@ -216,8 +219,9 @@ class Inspektor(Gtk.Box):
             if ziel := e or c and next((r.e for r in self.rauten if r.e is c), self.rauten[0].e):
                 zeile = Gtk.Box(spacing=6, homogeneous=True)
                 self.bewegen = []
-                for text, tipp, zurueck in ((tr("Bewegung"), tr("Anfang und Ende setzen, dann das Ziel einstellen (B)"), False),
-                                            (tr("Zurück"), tr("Zum Stand vor der letzten Bewegung"), True)):
+                aktion = ((tr("Audio-Aktion"), tr("Audio-Aktion (B): Anfang und Ende setzen, dann das Ziel einstellen")) if name == "ton" else
+                          (tr("Video-Aktion"), tr("Video-Aktion (B): Anfang und Ende setzen, dann das Ziel einstellen")))
+                for text, tipp, zurueck in ((*aktion, False), (tr("SnapBack-Aktion"), tr("SnapBack-Aktion: zum Stand vor der letzten Aktion"), True)):
                     k = Gtk.Button(label=text, tooltip_text=tipp)
                     k.connect("clicked", lambda _k, z=zurueck: self.ed.bewegung(ziel, z))
                     self.bewegen.append(k)
@@ -277,7 +281,7 @@ class Inspektor(Gtk.Box):
         c = c and self.bildclip(c)
         if not c:
             self.kopf(tr("Video"))
-            self.hinweis(tr("Wähle einen Clip in der Zeitachse oder in der Vorschau."))
+            self.hinweis(tr("Wähle einen Clip in der Zeitleiste oder in der Vorschau."))
             return
         self.kopf(NAMEN[c["art"]], self.ed.auswahl == ("clip", c["nr"]))
         if c["art"] == "kamera":
@@ -295,14 +299,14 @@ class Inspektor(Gtk.Box):
         zeile = Gtk.Box(spacing=6)
         zeile.append(Gtk.Label(label=tr("Spiegeln"), xalign=0, hexpand=True))
         self.spiegel = []
-        for text, waagerecht in ((tr("Waagerecht"), True), (tr("Senkrecht"), False)):
+        for text, waagerecht in ((tr("Horizontal"), True), (tr("Vertikal"), False)):
             k = Gtk.ToggleButton(label=text, active=wert(c, "spiegel_h" if waagerecht else "spiegel_v"))
             k.connect("toggled", lambda _k, w=waagerecht: self.ed.frei(c) and (self.p.spiegeln(c, w), self.ed.geaendert(), self.fuelle()))
             zeile.append(k)
             self.spiegel.append(k)
         self.ziel.append(zeile)
         self.regler(tr("Weichzeichnen"), c, "unscharf", 0, 0.05, Einheit(" %", 100, 1), 0.001, weit=(0, 0.5))
-        with self.gruppe(tr("Greenscreen"), c, "gs_farbe"):
+        with self.gruppe(tr("Chromakey"), c, "gs_farbe"):
             an = bool(wert(c, "gs_farbe"))
             zeile = Gtk.Box()
             zeile.append(Gtk.Label(label=tr("Hintergrund entfernen"), xalign=0, hexpand=True))
@@ -318,15 +322,15 @@ class Inspektor(Gtk.Box):
                 self.regler(tr("Toleranz"), c, "gs_toleranz", 0, 1)
                 self.regler(tr("Weiche Kante"), c, "gs_kante", 0, 0.5)
                 self.schalter(tr("Farbsaum entfernen"), c, "gs_saum")
-        with self.gruppe(tr("Zuschneiden"), c, "zl", "zr", "zo", "zu"):
+        with self.gruppe(tr("Beschneiden"), c, "zl", "zr", "zo", "zu"):
             for titel, k, gegen in ((tr("Links"), "zl", "zr"), (tr("Rechts"), "zr", "zl"), (tr("Oben"), "zo", "zu"), (tr("Unten"), "zu", "zo")):
                 self.regler(titel, c, k, 0, 0.95, hoechstens=lambda g=gegen: 0.98 - self.jetzt(c, g))
         if c["art"] == "kamera":
             self.schalter(tr("Rund"), c, "rund", neu=True)
         if not c.get("rund"):
-            self.regler(tr("Ecken"), c, "ecken", 0, 1)
-        with self.gruppe(tr("Schatten"), c, "schatten", "s_deck", "s_weich", "s_abstand"):
-            self.schalter(tr("Schatten zeigen"), c, "schatten")
+            self.regler(tr("Eckenrundung"), c, "ecken", 0, 1)
+        with self.gruppe(tr("Schlagschatten"), c, "schatten", "s_deck", "s_weich", "s_abstand"):
+            self.schalter(tr("Schlagschatten"), c, "schatten")
             self.regler(tr("Deckkraft"), c, "s_deck", 0, 1)
             self.regler(tr("Weichheit"), c, "s_weich", 0, 0.1)
             self.regler(tr("Abstand"), c, "s_abstand", 0, 0.1)
@@ -338,26 +342,26 @@ class Inspektor(Gtk.Box):
     def reiter_ton(self, c, _e):
         toene = self.tonclips(c) if c else []
         if not toene:
-            self.kopf(tr("Ton"))
-            self.hinweis(tr("Dieser Clip hat keinen Ton.") if c else tr("Wähle einen Clip mit Ton in der Zeitachse."))
+            self.kopf(tr("Audio"))
+            self.hinweis(tr("Dieser Clip hat kein Audio.") if c else tr("Wähle einen Clip mit Audio in der Zeitleiste."))
         for d in toene:
-            self.kopf(tr("Sprecher") if d.get("sprache") else NAMEN[d["art"]], self.ed.auswahl == ("clip", d["nr"]))
+            self.kopf(tr("Kommentar") if d.get("sprache") else NAMEN[d["art"]], self.ed.auswahl == ("clip", d["nr"]))
             self.regler(tr("Lautstärke"), d, "laut", 0, 2, weit=(0, 4))
             if d["art"] == "mikrofon" or d.get("sprache"):
-                self.schalter(tr("Rauschen mindern"), self.p.werte, "rauschen")
+                self.schalter(tr("Hintergrundrauschen unterdrücken"), self.p.werte, "rauschen")
         self.trenner()
-        k = self.knopf(tr("Einsprechen beenden") if self.ed.sprecher else tr("Einsprechen"), self.ed.einsprechen, aendert=False)
-        k.set_tooltip_text(tr("Der Film läuft ab der Abspielposition stumm, das Mikrofon wird aufgenommen"))
-        self.schalter(tr("Musik leiser bei Sprache"), self.p.werte, "leiser", neu=True)
+        k = self.knopf(tr("Kommentar beenden") if self.ed.sprecher else tr("Kommentar"), self.ed.einsprechen, aendert=False)
+        k.set_tooltip_text(tr("Mikrofon aufnehmen: Der Film läuft ab dem Abspielzeiger stumm mit"))
+        self.schalter(tr("Ducking"), self.p.werte, "leiser", neu=True)
         if self.p.werte["leiser"]:
             self.regler(tr("Stärke"), self.p.werte, "leiser_um", 0, 1, anfang=0.7)
 
     def reiter_zeiger(self, _c, _e):
         w = self.p.werte
-        self.kopf(tr("Zeiger"))
-        self.schalter(tr("Zeiger zeigen"), w, "zeiger_zeigen")
+        self.kopf(tr("Mauszeiger"))
+        self.schalter(tr("Mauszeiger anzeigen"), w, "zeiger_zeigen")
         self.regler(tr("Größe"), w, "zeiger", 0.5, 5, MAL, 0.1, anfang=ZEIGER["zeiger"])
-        zeile = self.schalter(tr("Klicks hervorheben"), w, "klicks")
+        zeile = self.schalter(tr("Klick-Effekt"), w, "klicks")
         z = self.ed.zeiger
         if z.klicks:
             return
@@ -373,7 +377,7 @@ class Inspektor(Gtk.Box):
     def reiter_effekte(self, _c, e):
         self.kopf(NAMEN[e["art"]] if e else tr("Effekte"), bool(e))
         if not e:
-            for art, text in (("zoom", tr("Zoom hinzufügen")), ("fokus", tr("Fokus hinzufügen")), ("pixel", tr("Verpixeln hinzufügen"))):
+            for art, text in (("zoom", tr("Zoom hinzufügen")), ("fokus", tr("Callout hinzufügen")), ("pixel", tr("Verpixeln hinzufügen"))):
                 self.knopf(text, lambda a=art: self.ed.werkzeug(a), aendert=False)
             return
         vor = EFFEKTE[e["art"]]
@@ -391,7 +395,7 @@ class Inspektor(Gtk.Box):
     def reiter_text(self, c, _e):
         if not c or c["art"] != "text":
             self.kopf(tr("Text"))
-            self.knopf(tr("Text hinzufügen"), lambda: self.ed.werkzeug("text"), aendert=False)
+            self.knopf(tr("Textfeld hinzufügen"), lambda: self.ed.werkzeug("text"), aendert=False)
             self.untertitelknoepfe()
             return
         self.kopf(tr("Untertitel") if c.get("untertitel") else tr("Text"), True)
@@ -419,7 +423,7 @@ class Inspektor(Gtk.Box):
         self.schalter(tr("Zierlinie"), c, "linie", neu=True)
         if wert(c, "linie"):
             self.farbe(tr("Linienfarbe"), c, "linienfarbe")
-        for seite, titel in (("ein", tr("Einblenden")), ("aus", tr("Ausblenden"))):
+        for seite, titel in (("ein", tr("Aufbau-Animation")), ("aus", tr("Abbau-Animation"))):
             self.trenner()
             self.textbewegung(c, seite, titel)
 
@@ -432,10 +436,10 @@ class Inspektor(Gtk.Box):
                    {"unten": tr("Unten"), "oben": tr("Oben"), "links": tr("Links"), "rechts": tr("Rechts"), "keine": tr("Auf der Stelle")}, neu=True)
         self.regler(tr("Dauer"), c, n + "_dauer", 0.1, 5, Einheit(" s", 1, 2), 0.05, weit=(0.05, 60))
         if wert(c, n + "_richtung") != "keine":
-            self.regler(tr("Weg"), c, n + "_weg", 0, 5, weit=(0, 30))
+            self.regler(tr("Abstand"), c, n + "_weg", 0, 5, weit=(0, 30))
         if wert(c, n) != "ganz":
             self.regler(tr("Überlappung"), c, n + "_ueber", 0, 0.95)
-        self.liste(tr("Verlauf"), c, n + "_kurve", {k: bewegung.KURVEN[k] for k in ("linear", "start", "ende", "sanft", "federn")})
+        self.liste(tr("Kurventyp"), c, n + "_kurve", {k: bewegung.KURVEN[k] for k in ("linear", "start", "ende", "sanft", "federn")})
         self.schalter(tr("Verblassen"), c, n + "_blass")
 
     def liste(self, text, ziel, name, werte, neu=False):
@@ -452,10 +456,11 @@ class Inspektor(Gtk.Box):
 
     def untertitelknoepfe(self):
         k = self.knopf(tr("Untertitel hinzufügen"), self.ed.neuer_untertitel, aendert=False)
-        k.set_tooltip_text(tr("An der Abspielposition oder gleich hinter dem Untertitel dort (U)"))
+        k.set_tooltip_text(tr("Am Abspielzeiger oder gleich hinter dem Untertitel dort (U)"))
         zeile = Gtk.Box(spacing=6, homogeneous=True)
-        for text, sichern in ((tr("SRT laden …"), False), (tr("SRT sichern …"), True)):
+        for text, sichern in ((tr("SRT importieren …"), False), (tr("SRT exportieren …"), True)):
             k = Gtk.Button(label=text, sensitive=not sichern or bool(self.p.untertitel()))
+            k.set_tooltip_text(tr("Nach SRT exportieren") if sichern else tr("Aus SRT importieren"))
             k.connect("clicked", lambda _k, s=sichern: self.ed.untertitel_datei(s))
             zeile.append(k)
         self.ziel.append(zeile)
@@ -483,7 +488,7 @@ class Inspektor(Gtk.Box):
 
     def reiter_hinweis(self, c, _e):
         da = c and c["art"] == "hinweis"
-        self.kopf(FORMEN[c["form"]] if da else tr("Hinweise"), bool(da))
+        self.kopf(FORMEN[c["form"]] if da else tr("Anmerkungen"), bool(da))
         if not da:
             for form, name in FORMEN.items():
                 self.knopf(tr("{name} hinzufügen", name=name), lambda f=form: self.ed.neuer_hinweis(f), aendert=False)
@@ -491,12 +496,12 @@ class Inspektor(Gtk.Box):
         gleich = [f for f in FORMEN if (f in STRICHE) == (c["form"] in STRICHE)]
         self.wahl(tr("Form"), c, "form", [(f, FORMEN[f], None) for f in gleich], neu=True)
         self.masse(c)
-        self.regler(tr("Strich"), c, "strich", 0.002, 0.05, Einheit(" %", 100, 1), 0.001, weit=(0.001, 0.2))
+        self.regler(tr("Dicke"), c, "strich", 0.002, 0.05, Einheit(" %", 100, 1), 0.001, weit=(0.001, 0.2))
         self.farbe(tr("Farbe"), c, "farbe")
         if c["form"] not in STRICHE:
             self.schalter(tr("Gefüllt"), c, "gefuellt")
         if c["form"] == "rechteck":
-            self.regler(tr("Ecken"), c, "ecken", 0, 1)
+            self.regler(tr("Eckenrundung"), c, "ecken", 0, 1)
 
     def masse(self, c):
         if c["form"] in STRICHE:
@@ -508,7 +513,7 @@ class Inspektor(Gtk.Box):
     def reiter_medien(self, _c, _e):
         self.kopf(tr("Medien"))
         self.knopf(tr("Freie Medien suchen …"), lambda: self.ed.werkzeug("medien"), aendert=False)
-        self.knopf(tr("Eigene Datei …"), self.ed.eigene_datei, aendert=False)
+        self.knopf(tr("Medien einsetzen …"), self.ed.eigene_datei, aendert=False)
         if quellen := self.p.quellen():
             self.trenner()
             self.kopf(tr("Quellen"))
@@ -523,14 +528,14 @@ class Inspektor(Gtk.Box):
         if not endlos(c):
             self.regler(tr("Tempo"), c, "tempo", 0.25, 4, MAL, 0.25, weit=(0.1, 16))
             zeile = Gtk.Box()
-            zeile.append(Gtk.Label(label=tr("Rückwärts"), xalign=0, hexpand=True))
+            zeile.append(Gtk.Label(label=tr("Clip rückwärts abspielen"), xalign=0, hexpand=True))
             s = Gtk.Switch(active=bool(c.get("rueck")), valign=Gtk.Align.CENTER)
-            s.update_property([Gtk.AccessibleProperty.LABEL], [tr("Rückwärts")])
+            s.update_property([Gtk.AccessibleProperty.LABEL], [tr("Clip rückwärts abspielen")])
             s.connect("notify::active", lambda *_: s.get_active() != bool(c.get("rueck")) and GLib.idle_add(self.ed.rueckwaerts, c, s.get_active()))
             zeile.append(s)
             self.ziel.append(zeile)
         if c["art"] == "video" and c.get("hat_ton"):
-            self.knopf(tr("Ton abtrennen"), lambda: self.ed.ton_abtrennen(c), aendert=False)
+            self.knopf(tr("Audio trennen"), lambda: self.ed.ton_abtrennen(c), aendert=False)
         with self.gruppe(tr("Übergänge"), c):
             for text, links in ((tr("Am Anfang"), True), (tr("Am Ende"), False)):
                 self.uebergang(text, c, links)
@@ -550,7 +555,7 @@ class Inspektor(Gtk.Box):
         label.add_css_class("kopf")
         zeile.append(label)
         if loeschbar:
-            k = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("Löschen (Entf), mit Lücke: Umschalt+Entf"))
+            k = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("Bereich lückenlos entfernen (Entf), Löschen: Umschalt+Entf"))
             k.add_css_class("flat")
             k.connect("clicked", lambda *_: self.ed.loeschen())
             zeile.append(k)
@@ -566,9 +571,9 @@ class Inspektor(Gtk.Box):
         return _Darin(self, kasten)
 
     def beschriftung(self, text, zuruecksetzen=None):
-        label = Gtk.Label(label=text, xalign=1, width_chars=10, max_width_chars=10)
+        label = Gtk.Label(label=KURZ.get(text, text), xalign=1, width_chars=10, max_width_chars=10, tooltip_text=text if text in KURZ else None)
         if zuruecksetzen:
-            label.set_tooltip_text(tr("Doppelklick setzt zurück"))
+            label.set_tooltip_text("\n".join((*((text,) if text in KURZ else ()), tr("Doppelklick setzt zurück"))))
             klick = Gtk.GestureClick()
             klick.connect("pressed", lambda _g, n, _x, _y: n == 2 and zuruecksetzen())
             label.add_controller(klick)
@@ -715,7 +720,7 @@ class Inspektor(Gtk.Box):
             k.add_css_class("f" + w[1:])
             k.connect("toggled", lambda k, w=w: k.get_active() and self.ed.aendere(c, "marke", w))
             zeile.append(k)
-        self.ziel.append(Gtk.Label(label=tr("Farbe in der Zeitachse"), xalign=0))
+        self.ziel.append(Gtk.Label(label=tr("Farbe in der Zeitleiste"), xalign=0))
         self.ziel.append(zeile)
 
     def knopf(self, text, tat, aendert=True):

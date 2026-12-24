@@ -11,7 +11,7 @@ class Pegel(Gtk.Widget):
     TON = ((0.0, "#34c759"), (0.72, "#ffd60a"), (0.92, "#ff453a"))
 
     def __init__(self):
-        super().__init__(valign=Gtk.Align.CENTER, tooltip_text=tr("Tonpegel"))
+        super().__init__(valign=Gtk.Align.CENTER, tooltip_text=tr("Audiopegel"))
         self.set_size_request(110, 11)
         self.werte = [0.0, 0.0]
         self.faellt = False
@@ -116,8 +116,11 @@ class Abspielleiste(Gtk.CenterBox):
         mitte = Gtk.Box(spacing=4)
         self.spiel = knopf("media-playback-start-symbolic", tr("Abspielen (Leertaste)"), editor.spielen)
         self.uhr = Uhr()
-        for w in (knopf("media-skip-backward-symbolic", tr("Zum Anfang (Pos1)"), lambda: editor.gehe(0)), self.spiel,
-                  knopf("media-skip-forward-symbolic", tr("Zum Ende (Ende)"), lambda: editor.gehe(editor.p.gesamt)), self.uhr):
+        self.aufnahme = knopf("media-record-symbolic", tr("Neue Aufnahme"), lambda: editor.get_application().zeige_start(editor))
+        self.aufnahme.add_css_class("aufnahme")
+        for w in (knopf("media-skip-backward-symbolic", tr("Zum Anfang der Zeitleiste (Pos1)"), lambda: editor.gehe(0)),
+                  knopf("media-skip-forward-symbolic", tr("Zum Ende der Zeitleiste (Ende)"), lambda: editor.gehe(editor.p.gesamt)),
+                  self.spiel, self.aufnahme, self.uhr):
             mitte.append(w)
         self.set_center_widget(mitte)
         self.pegel = Pegel()

@@ -6,8 +6,8 @@ ihrer Stelle im Bild. Die Listen werden nie verändert, sondern immer ersetzt; K
 import math
 from .i18n import tr
 
-KURVEN = {"linear": tr("Linear"), "start": tr("Sanft starten"), "ende": tr("Sanft enden"), "sanft": tr("Sanft starten und enden"), "halten": tr("Halten"),
-          "federn": tr("Federn"), "eigen": tr("Eigene")}
+KURVEN = {"linear": tr("Linear"), "start": tr("Beschleunigen"), "ende": tr("Abbremsen"), "sanft": tr("Beschleunigen und abbremsen"), "halten": tr("Halten"),
+          "federn": tr("Feder"), "eigen": tr("Benutzerdefiniert")}
 GRIFFE = {"linear": (0.0, 0.0, 1.0, 1.0), "start": (0.42, 0.0, 1.0, 1.0), "ende": (0.0, 0.0, 0.58, 1.0), "sanft": (0.42, 0.0, 0.58, 1.0)}
 GLEICH = 0.008                              # näher beieinander ist dieselbe Stelle (halbes Bild bei 60 Bildern/s)
 # Was sich bewegen lässt, mit den Grenzen, die auch eine federnde oder eigene Kurve nicht überschreitet; None = Farbe

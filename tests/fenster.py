@@ -34,6 +34,19 @@ def foto(w, name):
     return t
 
 
+def strich_stimmt(e):
+    """Steht der Abspielzeiger im gezeichneten Fenster dort, wo der Film gerade ist?"""
+    t, z = foto(e, "strich"), e.zeitleiste
+    lader = Gdk.TextureDownloader.new(t)
+    lader.set_format(Gdk.MemoryFormat.R8G8B8A8)
+    daten, zeile = lader.download_bytes()
+    daten = daten.get_data()
+    y = int(z.compute_point(e, Graphene.Point().init(0, z.oben() + 9))[1].y)
+    rot = [x for x in range(t.get_width()) if daten[y * zeile + 4 * x] > 240 and 55 < daten[y * zeile + 4 * x + 1] < 85 and 45 < daten[y * zeile + 4 * x + 2] < 75]
+    soll = z.compute_point(e, Graphene.Point().init(z.x(e.spieler.t), 0))[1].x
+    assert rot and abs(rot[len(rot) // 2] - soll) < 3, ("Abspielzeiger", rot[:1], soll)
+
+
 def zeitwert(gut, werte):
     """Geschwindigkeit zählt nur auf einem ruhigen Rechner."""
     stau = max(float(open(f"/proc/pressure/{a}").readline().split("avg10=")[1].split()[0]) for a in ("io", "memory"))
@@ -177,7 +190,7 @@ def ablauf(app, ordner):
     f.feld.set_text("250")
     f.feld.emit("activate")
     assert clip("bild")["groesse"] == 2.5                   # eintippen geht über das Ende des Schiebers hinaus
-    ins.offen |= {tr("Zuschneiden"), tr("Schatten")}
+    ins.offen |= {tr("Beschneiden"), tr("Schlagschatten")}
     ins.fuelle()
     feld(tr("Links")).setze(0.7)
     feld(tr("Rechts")).setze(0.7)
@@ -192,6 +205,14 @@ def ablauf(app, ordner):
             ins.reiter.set_active_name(name)
     e.waehle(None)
 
+    # Aufnahmeknopf direkt rechts neben Wiedergabe, er öffnet das Aufnahmefenster
+    leiste = e.abspielleiste
+    assert leiste.spiel.get_next_sibling() is leiste.aufnahme and leiste.aufnahme.get_icon_name() == "media-record-symbolic"
+    gerufen, echt = [], app.zeige_start
+    app.zeige_start = gerufen.append
+    leiste.aufnahme.emit("clicked")
+    app.zeige_start = echt
+    assert gerufen == [e], gerufen
     # Abspielleiste
     from liflow.abspielleiste import dauer, zeitmarke
     assert zeitmarke(3723.5, 60) == ("01:02:03", "30") and zeitmarke(1 / 60, 60) == ("00:00:00", "01")
@@ -805,7 +826,7 @@ def ablauf(app, ordner):
     e.gehe(0.4)
     e.waehle(("clip", kam["nr"]))
     e.inspektor.reiter.set_active_name("video")
-    e.inspektor.offen.add(tr("Greenscreen"))
+    e.inspektor.offen.add(tr("Chromakey"))
     e.inspektor.fuelle()
     yield 200
     e.inspektor.greenscreen.set_active(True)
@@ -893,6 +914,69 @@ def ablauf(app, ordner):
     assert len(p.marken) == 1
     while p.stand() != stand:
         e.widerrufen()
+
+    # Beschriftungen: im schmalsten Fenster ist nichts abgeschnitten, in keinem Reiter und keiner Sprache
+    def eng(w):
+        k = w.get_first_child()
+        while k:
+            if k.get_mapped():
+                if isinstance(k, Gtk.Label) and k.get_label() and (k.get_layout().is_ellipsized() or not k.get_wrap() and k.get_layout().get_pixel_size()[0] > k.get_width() + 1):
+                    yield k.get_label()
+                gut, r = k.compute_bounds(e)
+                if isinstance(k, (Gtk.Button, Gtk.Label, Gtk.DropDown, Gtk.Switch, Gtk.Entry)) and gut and (r.get_x() < -1 or r.get_x() + r.get_width() > e.get_width() + 1):
+                    yield f"ragt hinaus: {k.get_tooltip_text() or type(k).__name__}"
+                yield from eng(k)
+            k = k.get_next_sibling()
+    breite, hoehe = e.get_width(), e.get_height()
+    vorher_t = e.spieler.t
+    e.gehe(e.p.gesamt * 0.7)
+    yield 200
+    gross = e.is_maximized()
+    e.unmaximize()
+    yield 400
+    schmal = max(e.measure(Gtk.Orientation.HORIZONTAL, -1)[0], 700)
+    e.set_default_size(schmal, 700)
+    yield 600
+    print("  schmalstes Fenster:", e.get_width(), "von", breite)
+    assert e.get_width() < breite - 50, "das Fenster ist nicht schmal geworden"
+    strich_stimmt(e)                                    # neuer Maßstab: der Strich wandert mit
+    e.gehe(vorher_t)
+    offen, knapp = set(ins.offen), {}
+    ins.offen |= {tr(n) for n in ("Chromakey", "Beschneiden", "Schlagschatten", "Farbe", "Übergänge")}
+    e.waehle(None)
+    from liflow.projekt import TEXT
+    probe = e.p.neuer_clip("text", 0.2, 2.0, **{**TEXT, "tb_ein": "wort", "tb_aus": "zeichen", "linie": True})
+    e.neuer_hinweis("rechteck")
+    form = e.gewaehlter()
+    for wer, c in (("nichts", None), ("Bildschirm", clip("film")), ("Kamera", clip("kamera")), ("Musik", clip("musik")), ("Text", probe), ("Form", form)):
+        e.waehle(("clip", c["nr"]) if c else None)
+        for reiter in ("video", "ton", "zeiger", "effekte", "text", "hinweis", "medien"):
+            ins.reiter.set_active_name(reiter)
+            yield 60
+            for text in eng(e):
+                knapp.setdefault(text, f"{wer}/{reiter}")
+        if wer in ("Bildschirm", "Musik"):              # im Reiter Audio heißt es Audio-Aktion
+            for reiter, soll in (("ton", tr("Audio-Aktion")), ("video", tr("Video-Aktion"))):
+                ins.reiter.set_active_name(reiter)
+                if ins.bewegen:
+                    assert ins.bewegen[0].get_label() == soll, (wer, reiter, ins.bewegen[0].get_label())
+                assert ins.bewegen or reiter == "video", wer
+        ins.reiter.set_active_name("text" if wer == "Text" else "hinweis" if wer == "Form" else "video")
+        yield 100
+        foto(e, f"40-schmal-{wer}")
+    print("  abgeschnitten:", knapp)
+    ins.offen = offen
+    e.waehle(None)
+    while p.stand() != stand and p.zurueck:
+        e.widerrufen()
+    e.gehe(e.p.gesamt * 0.7)
+    e.set_default_size(breite, hoehe)
+    if gross:
+        e.maximize()
+    yield 600
+    strich_stimmt(e)
+    e.gehe(vorher_t)
+    assert not knapp, knapp
 
     # Klicks: Schalter ohne Klickdaten gesperrt, mit Grund
     from liflow.inspektor import Klicks

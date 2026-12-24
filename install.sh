@@ -49,7 +49,7 @@ mk = Gio.Settings.new("org.gnome.settings-daemon.plugins.media-keys")
 liste = mk.get_strv("custom-keybindings")                               # fremde Kürzel bleiben
 for ort, name, wort, taste in (("liflow/", tr("LiFlow: Aufnahme starten/beenden"), "--umschalten", "<Shift><Control>6"),
                                ("liflow-pause/", tr("LiFlow: Aufnahme anhalten/fortsetzen"), "--pause", "<Shift><Control>7"),
-                               ("liflow-marke/", tr("LiFlow: Marke setzen"), "--marke", "<Shift><Control>8")):
+                               ("liflow-marke/", tr("LiFlow: Marker hinzufügen"), "--marke", "<Shift><Control>8")):
     liste = [p for p in liste if p != fest + ort]
     k = Gio.Settings.new_with_path("org.gnome.settings-daemon.plugins.media-keys.custom-keybinding", fest + ort)
     if sys.argv[1] == "an":

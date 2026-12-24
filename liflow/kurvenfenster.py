@@ -7,10 +7,10 @@ from .i18n import tr, zahl
 from . import bewegung
 from .bewegung import GRIFFE, KURVEN
 
-WERTE = {"x": tr("Position"), "y": tr("Position"), "groesse": tr("Größe"), "dreh": tr("Drehung"), "deckkraft": tr("Deckkraft"), "zl": tr("Zuschnitt links"),
-         "zr": tr("Zuschnitt rechts"), "zo": tr("Zuschnitt oben"), "zu": tr("Zuschnitt unten"), "ecken": tr("Ecken"), "s_deck": tr("Schatten: Deckkraft"),
-         "s_weich": tr("Schatten: Weichheit"), "s_abstand": tr("Schatten: Abstand"), "saettigung": tr("Sättigung"), "helligkeit": tr("Helligkeit"),
-         "kontrast": tr("Kontrast"), "laut": tr("Lautstärke"), "b": tr("Breite"), "h": tr("Höhe"), "strich": tr("Strich"), "zweite": tr("Ab 2. Zeile"),
+WERTE = {"x": tr("Position"), "y": tr("Position"), "groesse": tr("Größe"), "dreh": tr("Drehung"), "deckkraft": tr("Deckkraft"), "zl": tr("Beschnitt links"),
+         "zr": tr("Beschnitt rechts"), "zo": tr("Beschnitt oben"), "zu": tr("Beschnitt unten"), "ecken": tr("Eckenrundung"), "s_deck": tr("Schlagschatten: Deckkraft"),
+         "s_weich": tr("Schlagschatten: Weichheit"), "s_abstand": tr("Schlagschatten: Abstand"), "saettigung": tr("Sättigung"), "helligkeit": tr("Helligkeit"),
+         "kontrast": tr("Kontrast"), "laut": tr("Lautstärke"), "b": tr("Breite"), "h": tr("Höhe"), "strich": tr("Dicke"), "zweite": tr("Ab 2. Zeile"),
          "grunddeck": tr("Deckkraft Hintergrund"), "faktor": tr("Größe"), "radius": tr("Größe"), "dunkel": tr("Abdunkeln"), "farbe": tr("Farbe"),
          "grundfarbe": tr("Hintergrundfarbe"), "linienfarbe": tr("Linienfarbe")}
 UNTEN, OBEN = -0.5, 1.5                                     # so weit dürfen die Griffe über Anfang und Ziel hinaus
@@ -21,7 +21,7 @@ class Verlauf(Gtk.Widget):
     __gtype_name__ = "LiFlowVerlauf"
 
     def __init__(self, beginnt, zieht, fertig):
-        super().__init__(height_request=104, hexpand=True, tooltip_text=tr("Griffe ziehen für eine eigene Kurve"))
+        super().__init__(height_request=104, hexpand=True, tooltip_text=tr("Griffe ziehen für eine benutzerdefinierte Kurve"))
         self.set_overflow(Gtk.Overflow.HIDDEN)
         self.update_property([Gtk.AccessibleProperty.LABEL], [tr("Kurve")])
         self.beginnt, self.zieht, self.fertig = beginnt, zieht, fertig
@@ -137,7 +137,7 @@ class Kurvenwahl(Gtk.Box):
         self.titel.add_css_class("kopf")
         self.fuer = Gtk.DropDown(tooltip_text=tr("Für welchen Wert die Kurve gilt"))
         self.fuer.connect("notify::selected", lambda *_: self.still or self.gewechselt())
-        self.wahl = Gtk.DropDown(model=Gtk.StringList.new(list(KURVEN.values())), tooltip_text=tr("Verlauf bis zum nächsten Keyframe"))
+        self.wahl = Gtk.DropDown(model=Gtk.StringList.new(list(KURVEN.values())), tooltip_text=tr("Kurventyp bis zum nächsten Keyframe"))
         self.wahl.connect("notify::selected", lambda *_: self.still or self.gewaehlt(list(KURVEN)[self.wahl.get_selected()]))
         self.verlauf = Verlauf(lambda: (editor.halt(), editor.p.merken()), self.gezogen, editor.geaendert)
         kasten = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=6)

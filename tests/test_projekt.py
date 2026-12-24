@@ -1028,7 +1028,7 @@ class Spuren(unittest.TestCase):
         self.assertEqual([x for x in hilfe.ORT.iterdir() if ".teil" in x.name], [])
         for s in p.spuren:
             s["stumm"] = True
-        with self.assertRaisesRegex(RuntimeError, "keinen Ton"):
+        with self.assertRaisesRegex(RuntimeError, "kein Audio"):
             los("c.wav", "720", 30, {})
         with self.assertRaises(ausgabe.Abbruch):
             ausgabe.im_eigenen_prozess(p, hilfe.ORT / "x.gif", "360", 25, 16, lambda w: w < 0.3)

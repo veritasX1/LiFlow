@@ -20,13 +20,13 @@ from .einsprechen import Einsprechen
 from .zeiger import Zeiger
 from .zeitleiste import Zeitleiste
 
-WERKZEUGE = (("teilen", tr("Teilen"), "edit-cut-symbolic", "T", tr("An der Abspielposition teilen")),
+WERKZEUGE = (("teilen", tr("Teilen"), "edit-cut-symbolic", "T", tr("Clip an Abspielposition teilen")),
              ("zoom", tr("Zoom"), "zoom-in-symbolic", "Z", tr("Heranfahren")),
-             ("text", tr("Text"), "insert-text-symbolic", "X", tr("Text einblenden")),
+             ("text", tr("Text"), "insert-text-symbolic", "X", tr("Textfeld hinzufügen")),
              ("hinweis", tr("Pfeil"), "document-edit-symbolic", "H", tr("Pfeil zeichnen; Linie, Rechteck und Kreis in der Leiste rechts")),
-             ("fokus", tr("Fokus"), "find-location-symbolic", "F", tr("Umgebung des Zeigers abdunkeln")),
+             ("fokus", tr("Callout"), "find-location-symbolic", "F", tr("Callout hinzufügen: Umgebung des Mauszeigers abdunkeln")),
              ("pixel", tr("Verpixeln"), "view-conceal-symbolic", "P", tr("Bereich unkenntlich machen")),
-             ("medien", tr("Medien"), "folder-pictures-symbolic", "M", tr("Freie Medien oder eigene Dateien einfügen")))
+             ("medien", tr("Medien"), "folder-pictures-symbolic", "M", tr("Freie Medien oder eigene Dateien einsetzen")))
 
 
 class Editor(Adw.ApplicationWindow):
@@ -64,15 +64,13 @@ class Editor(Adw.ApplicationWindow):
     # ---- Aufbau ----
     def bauen(self):
         kopf = Adw.HeaderBar()
-        neu = Gtk.Button(icon_name="media-record-symbolic", tooltip_text=tr("Neue Aufnahme"))
-        neu.connect("clicked", lambda *_: self.get_application().zeige_start(self))
         self.zurueck = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text=tr("Widerrufen (Strg+Z)"))
         self.zurueck.connect("clicked", lambda *_: self.widerrufen())
         self.vor = Gtk.Button(icon_name="edit-redo-symbolic", tooltip_text=tr("Wiederholen (Umschalt+Strg+Z)"))
         self.vor.connect("clicked", lambda *_: self.widerrufen(False))
-        for k in (neu, self.zurueck, self.vor):
+        for k in (self.zurueck, self.vor):
             kopf.pack_start(k)
-        self.titel = Gtk.EditableLabel(text=self.p.name, tooltip_text=tr("Zum Umbenennen anklicken"), halign=Gtk.Align.CENTER)
+        self.titel = Gtk.EditableLabel(text=self.p.name, tooltip_text=tr("Projekt umbenennen"), halign=Gtk.Align.CENTER)
         self.titel.connect("notify::editing", self.umbenennen)
         kopf.set_title_widget(self.titel)
         self.set_title(self.p.name)
@@ -84,9 +82,9 @@ class Editor(Adw.ApplicationWindow):
         k.connect("clicked", lambda *_: Einstellungen(lambda: self.geaendert(sichern=False)).present(self))
         kopf.pack_end(k)
 
-        self.format_knopf = Gtk.MenuButton(icon_name="liflow-zuschneiden-symbolic", tooltip_text=tr("Format des Films zuschneiden"),
+        self.format_knopf = Gtk.MenuButton(icon_name="liflow-zuschneiden-symbolic", tooltip_text=tr("Arbeitsbereich beschneiden"),
                                            menu_model=self.menue("format", [(tr("Original"), "original"), *((n, n) for n in FORMATE),
-                                                                            (tr("Frei …"), "frei")], self.format_waehlen))
+                                                                            (tr("Benutzerdefiniert …"), "frei")], self.format_waehlen))
         kopf.pack_end(self.format_knopf)
         self.mass_knopf = Gtk.MenuButton(label="100 %", tooltip_text=tr("Größe der Vorschau (Strg+Mausrad)"), menu_model=self.menue(
             "vorschau", [(tr("Einpassen"), "0"), *((f"{n} %", str(n)) for n in (25, 50, 75, 100, 150, 200))],
@@ -129,25 +127,25 @@ class Editor(Adw.ApplicationWindow):
             k.connect("clicked", lambda _k, a=art: self.werkzeug(a))
             links.append(k)
         fuss.set_start_widget(links)
-        self.dauer = Gtk.Label()
+        self.dauer = Gtk.Label(margin_start=10, margin_end=10)
         self.dauer.add_css_class("dauertext")
         fuss.set_center_widget(self.dauer)
         rechts = Gtk.Box(spacing=6)
         rechts.append(Gtk.Image(icon_name="zoom-out-symbolic"))
         self.massstab = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.01)
         self.massstab.set_size_request(130, -1)
-        self.massstab.set_tooltip_text(tr("Zeitachse vergrößern"))
+        self.massstab.set_tooltip_text(tr("Zeitleiste-Zoom"))
         self.massstab.connect("value-changed", lambda *_: self.zeitleiste_groesse())
         rechts.append(self.massstab)
         rechts.append(Gtk.Image(icon_name="zoom-in-symbolic"))
-        for name, bild, hilfe in (("miniaturen", "image-x-generic-symbolic", tr("Miniaturbilder in der Zeitachse")),
-                                  ("einrasten", "liflow-magnet-symbolic", tr("Einrasten an Kanten und Abspielposition"))):
+        for name, bild, hilfe in (("miniaturen", "image-x-generic-symbolic", tr("Miniaturansichten anzeigen")),
+                                  ("einrasten", "liflow-magnet-symbolic", tr("Andocken"))):
             k = Gtk.ToggleButton(icon_name=bild, tooltip_text=hilfe, active=einstellungen.WERTE[name], valign=Gtk.Align.CENTER)
             k.update_property([Gtk.AccessibleProperty.LABEL], [hilfe])
             k.connect("toggled", lambda k, n=name: (einstellungen.setze(n, k.get_active()), self.zeitleiste.queue_draw()))
             k.add_css_class("schalter")
             rechts.append(k)
-        self.raten_knopf = Gtk.MenuButton(tooltip_text=tr("Bildrate des Films"), valign=Gtk.Align.CENTER, direction=Gtk.ArrowType.UP, menu_model=self.menue(
+        self.raten_knopf = Gtk.MenuButton(tooltip_text=tr("Zeitleiste-Bildrate"), valign=Gtk.Align.CENTER, direction=Gtk.ArrowType.UP, menu_model=self.menue(
             "bildrate", [(tr("{n} Bilder/s", n=n), str(n)) for n in BILDRATEN], lambda n: self.aendere(self.p.werte, "fps", int(n))))
         self.raten_knopf.add_css_class("schalter")
         rechts.append(self.raten_knopf)
@@ -258,6 +256,7 @@ class Editor(Adw.ApplicationWindow):
         z.masse(breite)
         self.koepfe.zeige()
         z.queue_draw()
+        z.kopf.queue_draw()                             # der Maßstab kann sich geändert haben
         return False
 
     # ---- Zustand ----
@@ -516,7 +515,7 @@ class Editor(Adw.ApplicationWindow):
         self.geaendert()
         self.baue_inspektor()
         fehlt = len(liste) - n
-        self.melde(tr("{n} Untertitel geladen.", n=n) + (tr(" {fehlt} lägen hinter dem Filmende.", fehlt=fehlt) if fehlt else ""))
+        self.melde(tr("{n} Untertitel importiert.", n=n) + (tr(" {fehlt} lägen hinter dem Filmende.", fehlt=fehlt) if fehlt else ""))
 
     def untertitel_datei(self, sichern):
         """Dateiauswahl zum Laden oder Sichern als SRT."""
@@ -524,7 +523,7 @@ class Editor(Adw.ApplicationWindow):
         filt = Gtk.FileFilter(name=tr("Untertitel (SRT)") if sichern else tr("Untertitel (SRT, VTT)"))
         for endung in ("srt",) if sichern else ("srt", "vtt"):
             filt.add_suffix(endung)
-        wahl = Gtk.FileDialog(title=tr("Untertitel sichern") if sichern else tr("Untertitel laden"), default_filter=filt)
+        wahl = Gtk.FileDialog(title=tr("Nach SRT exportieren") if sichern else tr("Aus SRT importieren"), default_filter=filt)
         if sichern:
             wahl.set_initial_name(self.p.name + ".srt")
 
@@ -538,7 +537,7 @@ class Editor(Adw.ApplicationWindow):
                 return
             try:
                 (pfad if pfad.suffix.lower() == ".srt" else pfad.with_name(pfad.name + ".srt")).write_text(untertitel.schreibe(self.p.untertitel()))
-                self.melde(tr("Untertitel gesichert."))
+                self.melde(tr("Untertitel exportiert."))
             except OSError as e:
                 self.fehler(tr("Sichern fehlgeschlagen"), e.strerror)
         (wahl.save if sichern else wahl.open)(self, None, gewaehlt)
@@ -585,7 +584,7 @@ class Editor(Adw.ApplicationWindow):
                 return
             pfad = Path(datei.get_path())
             self.medium_holen(lambda _f: pfad, pfad.stem)
-        Gtk.FileDialog(title=tr("Bild, Video oder Musik einfügen")).open(self, None, gewaehlt)
+        Gtk.FileDialog(title=tr("Medien einsetzen")).open(self, None, gewaehlt)
 
     def abgelegt(self, _ziel, liste, _x, _y):
         for d in liste.get_files():
@@ -608,7 +607,7 @@ class Editor(Adw.ApplicationWindow):
             if self.geschlossen:
                 return False
             if fehler:
-                self.fehler(tr("Das Medium ließ sich nicht einfügen"), fehler)
+                self.fehler(tr("Das Medium ließ sich nicht einsetzen"), fehler)
                 return False
             daten.update(titel=titel)
             if angabe:
@@ -692,7 +691,10 @@ class Editor(Adw.ApplicationWindow):
             self.waehle(None)
             self.geaendert()
         n = len(clips)
-        self.melde(("Clip" if n == 1 else tr("{n} Clips", n=n)) + (" ausgeschnitten." if ausschneiden else " kopiert."))
+        if n == 1:
+            self.melde(tr("Clip ausgeschnitten.") if ausschneiden else tr("Clip kopiert."))
+        else:
+            self.melde(tr("{n} Clips ausgeschnitten.", n=n) if ausschneiden else tr("{n} Clips kopiert.", n=n))
 
     def einfuegen(self):
         if not self.kopiert:
@@ -844,7 +846,7 @@ class Editor(Adw.ApplicationWindow):
         if e and self.p.liegt_an(e, self.spieler.t):
             self.bewegung(e)
         else:
-            self.melde(tr("Wähle einen Clip an der Abspielposition."))
+            self.melde(tr("Wähle einen Clip am Abspielzeiger."))
 
     def raute(self, e, werte):
         """Keyframe an der Abspielposition setzen oder, wenn dort einer ist, löschen. werte: {Name: Wert}"""
@@ -907,7 +909,7 @@ class Editor(Adw.ApplicationWindow):
         """Ab der Abspielposition in den gewählten Clip oder Effekt; was er nicht kennt oder nicht mehr hineinpasst, entfällt."""
         e = self.gewaehlter()
         if not e or not self.p.liegt_an(e, self.spieler.t):
-            self.melde(tr("Wähle einen Clip an der Abspielposition."))
+            self.melde(tr("Wähle einen Clip am Abspielzeiger."))
             return
         self.halt()
         ab, geht = self.p.schreibstelle(e, self.spieler.t), self.p.beweglich(e)
@@ -1045,15 +1047,15 @@ class Editor(Adw.ApplicationWindow):
         kurz = min(ausgabe.masse(self.p, "original"))
         groessen = [("original", tr("Original ({mass})", mass=mass('original')))] + [(k, f"{k}p ({mass(k)})") for k in ("1080", "720") if int(k) != kurz]
         kleine = [(k, f"{k}p ({mass(k)})") for k in ("720", "480", "360") if int(k) < kurz] or groessen[:1]
-        art = liste(tr("Art"), ((".mp4", tr("Film (MP4)")), (".gif", "GIF"), ("ton", tr("Nur Ton")), (".png", tr("Einzelbild (PNG)"))))
+        art = liste(tr("Art"), ((".mp4", tr("Film (MP4)")), (".gif", "GIF"), ("ton", tr("Nur Audio")), (".png", tr("Einzelbild sichern (PNG)"))))
         groesse, gifgroesse = liste(tr("Größe"), groessen), liste(tr("Größe"), kleine, min(1, len(kleine) - 1))
-        bilder = liste(tr("Bilder pro Sekunde"), [(n, str(n)) for n in BILDRATEN], BILDRATEN.index(self.p.werte["fps"]))
-        gifbilder = liste(tr("Bilder pro Sekunde"), [(n, str(n)) for n in (10, 15, 20, 25)], 1)
+        bilder = liste(tr("Bildrate"), [(n, str(n)) for n in BILDRATEN], BILDRATEN.index(self.p.werte["fps"]))
+        gifbilder = liste(tr("Bildrate"), [(n, str(n)) for n in (10, 15, 20, 25)], 1)
         guete = liste(tr("Qualität"), ((16, tr("Sehr hoch")), (21, tr("Hoch")), (27, tr("Kleine Datei"))), 1)
         tonart = liste(tr("Format"), ((".m4a", "M4A"), (".mp3", "MP3"), (".wav", tr("WAV, unkomprimiert"))))
-        worte = liste(tr("Untertitel"), (("bild", tr("Fest im Bild")), ("spur", tr("Als Spur, zum Ein- und Ausschalten")), ("ohne", tr("Ohne"))))
-        worte2 = liste(tr("Untertitel"), (("bild", tr("Im Bild")), ("ohne", tr("Ohne"))))
-        nur = Adw.SwitchRow(title=tr("Nur den markierten Bereich"), active=True)
+        worte = liste(tr("Untertitel"), (("bild", tr("Bildtitel einbrennen")), ("spur", tr("Untertitelspur hinzufügen")), ("ohne", tr("Ohne"))))
+        worte2 = liste(tr("Untertitel"), (("bild", tr("Bildtitel einbrennen")), ("ohne", tr("Ohne"))))
+        nur = Adw.SwitchRow(title=tr("Ausgewählten Bereich exportieren"), active=True)
         if self.bereich:
             nur.set_subtitle(dauer(self.bereich[1] - self.bereich[0]))
         gruppe.add(nur)

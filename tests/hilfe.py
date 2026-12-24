@@ -4,12 +4,15 @@ import json
 import os
 os.environ.setdefault("LIFLOW_SPRACHE", "de")
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 ORT = Path(tempfile.mkdtemp(prefix="liflow-test-"))
 atexit.register(shutil.rmtree, ORT, True)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))      # auch nach einem Abbruch (timeout) aufräumen
 os.environ["XDG_CONFIG_HOME"], os.environ["XDG_CACHE_HOME"] = str(ORT / "cfg"), str(ORT / "cache")
 (ORT / "cfg").mkdir()
 (ORT / "cfg/liflow.json").write_text('{"quellen_gefragt": true}')

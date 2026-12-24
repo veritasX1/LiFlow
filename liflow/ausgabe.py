@@ -187,7 +187,7 @@ def ausgeben(projekt, ziel, groesse="original", fps=60, qp=20, fortschritt=lambd
     namen = umgebung.cache() / f"export-{os.getpid()}.kapitel"
     try:
         if mischer and mischer.wait():
-            raise RuntimeError(tr("Der Ton konnte nicht gemischt werden: ") + mischer.stderr.read().decode()[-300:])
+            raise RuntimeError(tr("Das Audio konnte nicht gemischt werden: ") + mischer.stderr.read().decode()[-300:])
         vor, filt, code = _encoder(hardware_da(env), qp)
         ton = ["-i", str(tondatei), "-map", "0:v", "-map", "1:a", "-c:a", "copy"] if mischer else []
         if worte:
@@ -274,7 +274,7 @@ def _nur_ton(projekt, ziel, bereich, fortschritt):
     teil = ziel.with_name("." + ziel.name + ".teil" + ziel.suffix.lower())
     p = mische_ton(projekt, teil, TONARTEN[ziel.suffix.lower()], bereich)
     if not p:
-        raise RuntimeError(tr("Der Film hat keinen Ton."))
+        raise RuntimeError(tr("Der Film hat kein Audio."))
     try:
         _warte(p, lambda: fortschritt(0.5))
         teil.replace(ziel)

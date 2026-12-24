@@ -61,7 +61,7 @@ class Einsprechen:
         if self.start is None or self.erstes is None:
             self._weg()
             if self.start is not None:
-                self.fehler(tr("Vom Mikrofon kam kein Ton."))
+                self.fehler(tr("Vom Mikrofon kam kein Audio."))
             else:
                 self.zeige(None)
             return

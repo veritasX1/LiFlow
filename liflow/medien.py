@@ -33,7 +33,7 @@ def pruefe(datei):
     elif ton:
         typ = "musik"
     else:
-        raise MedienFehler(tr("Diese Datei enthält weder Bild noch Ton."))
+        raise MedienFehler(tr("Diese Datei enthält weder Bild noch Audio."))
     return typ, dauer, ton, (bild["width"], bild["height"]) if bild else None
 
 

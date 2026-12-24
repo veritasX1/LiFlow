@@ -43,7 +43,7 @@ VORGABE_ART = {"kamera": {"x": 0.86, "y": 0.8, "groesse": 0.24, "ecken": 0.16}, 
                "hinweis": {"strich": 0.01, "farbe": "#ffd60a", "gefuellt": False, "b": 0.2, "h": 0.2}}
 # Text kommt und geht in Stücken: tb_ein und tb_aus nennen die Stücke, None = ohne. Dauer in Sekunden, Weg in Schrifthöhen,
 # ueber = wie weit sich die Stücke überlappen
-TEXTSTUECKE = {"zeichen": tr("Zeichenweise"), "wort": tr("Wortweise"), "zeile": tr("Zeilenweise"), "ganz": tr("Alles zusammen")}
+TEXTSTUECKE = {"zeichen": tr("Zeichenweise"), "wort": tr("Wortweise"), "zeile": tr("Zeilenweise"), "ganz": tr("Alle gleichzeitig")}
 RICHTUNGEN = {"unten": (0, 1), "oben": (0, -1), "links": (-1, 0), "rechts": (1, 0), "keine": (0, 0)}
 for _s, _r, _k in (("ein", "unten", "ende"), ("aus", "oben", "start")):
     VORGABE_ART["text"].update({f"tb_{_s}": None, f"tb_{_s}_dauer": 0.75, f"tb_{_s}_richtung": _r, f"tb_{_s}_weg": 1.0, f"tb_{_s}_ueber": 0.5,
@@ -54,7 +54,7 @@ STRICHE = ("pfeil", "linie")
 AUFNAHME = ("film", "kamera", "ton", "mikrofon")
 BILDER = ("film", "kamera", "video", "bild", "folge", "text", "hinweis")       # im Bild zu sehen; der Rest ist nur zu hören
 BLENDE = 0.25                                                       # Texte, Bilder und Videos blenden ein und aus
-UEBERGAENGE = {"blende": tr("Überblenden"), "schieben": tr("Schieben"), "wischen": tr("Wischen"), "schwarz": tr("Über Schwarz")}
+UEBERGAENGE = {"blende": tr("Kreuzüberblendung"), "schieben": tr("Schieben"), "wischen": tr("Wischen"), "schwarz": tr("Über Schwarz")}
 ENDLOS = ("text", "hinweis", "bild", "folge")                                  # ohne eigene Länge, beliebig dehnbar
 
 
@@ -1051,7 +1051,7 @@ class Projekt:
 
     def neue_sprache(self, datei, ab, von, bis, dauer):
         """Eben Eingesprochenes; es gilt als Sprache (Rauschen mindern, Musik leiser)."""
-        return self.neuer_clip("musik", ab, bis - von, datei=datei, titel=tr("Sprecher"), sprache=True, laut=1.0, dauer=dauer, ein=0.0, aus=0.0,
+        return self.neuer_clip("musik", ab, bis - von, datei=datei, titel=tr("Kommentar"), sprache=True, laut=1.0, dauer=dauer, ein=0.0, aus=0.0,
                                **{"von": von, "bis": bis})
 
     def neues_medium(self, t, daten):

@@ -21,8 +21,8 @@ FARBEN = {"zoom": (0.95, 0.62, 0.04), "fokus": (0.20, 0.68, 0.35), "pixel": (0.9
 CLIPFARBEN = ((tr("Blau"), "#458ff0"), (tr("Violett"), "#bf1ad9"), (tr("Rosa"), "#f0508c"), (tr("Rot"), "#e5484d"), (tr("Orange"), "#f5800d"),
               (tr("Gelb"), "#f2c811"), (tr("Grün"), "#3fc62b"), (tr("Grau"), "#8f919e"))
 GELB = (1.0, 0.92, 0.0)
-NAMEN = {"zoom": tr("Zoom"), "fokus": tr("Fokus"), "pixel": tr("Verpixeln"), "film": tr("Aufnahme"), "kamera": tr("Kamera"), "ton": tr("Computerton"),
-         "mikrofon": tr("Mikrofon"), "text": tr("Text"), "hinweis": tr("Hinweis"), "video": tr("Video"), "bild": tr("Bild"), "folge": tr("Animation"), "musik": tr("Musik")}
+NAMEN = {"zoom": tr("Zoom"), "fokus": tr("Callout"), "pixel": tr("Verpixeln"), "film": tr("Bildschirmaufnahme"), "kamera": tr("Kamera"), "ton": tr("Computeraudio"),
+         "mikrofon": tr("Mikrofon"), "text": tr("Text"), "hinweis": tr("Anmerkung"), "video": tr("Video"), "bild": tr("Bild"), "folge": tr("Animation"), "musik": tr("Musik")}
 
 
 def clipfarbe(c):
@@ -527,20 +527,20 @@ class Zeitleiste(Gtk.DrawingArea):
             self.zug = None
         c = next(iter(ed.gewaehlte()), None)
         clip, clips = bool(ed.gewaehlte()), bool(ed.kopiert and ed.kopiert[0] == "clips")
-        gruppen = (((tr("Teilen"), "T", ed.teilen, True), (tr("Anfang kürzen"), "W", lambda: ed.kuerzen(True), clip),
-                    (tr("Ende kürzen"), "E", lambda: ed.kuerzen(False), clip)),
-                   ((tr("Löschen"), tr("Entf"), ed.loeschen, bool(ed.auswahl or ed.bereich)),
-                    (tr("Löschen, Lücke lassen"), tr("Umschalt+Entf"), lambda: ed.loeschen(True), clip or bool(ed.bereich))),
+        gruppen = (((tr("Teilen"), "T", ed.teilen, True), (tr("Vom Anfang bis Abspielzeiger kürzen"), "W", lambda: ed.kuerzen(True), clip),
+                    (tr("Vom Ende bis Abspielzeiger kürzen"), "E", lambda: ed.kuerzen(False), clip)),
+                   ((tr("Bereich lückenlos entfernen"), tr("Entf"), ed.loeschen, bool(ed.auswahl or ed.bereich)),
+                    (tr("Löschen"), tr("Umschalt+Entf"), lambda: ed.loeschen(True), clip or bool(ed.bereich))),
                    ((tr("Ausschneiden"), tr("Strg+X"), lambda: ed.kopieren(True), clip), (tr("Kopieren"), tr("Strg+C"), ed.kopieren, clip or bool(ed.rauten)),
-                    (tr("Einfügen@@menü"), tr("Strg+V"), ed.einfuegen, bool(ed.kopiert)),
-                    (tr("Einstellungen einfügen"), tr("Umschalt+Strg+V"), ed.einstellungen_einfuegen, clip and clips)),
-                   ((tr("Standbild einfügen"), "", ed.standbild, True), (tr("Rückwärts abspielen") if not c or not c.get("rueck") else tr("Vorwärts abspielen"), "",
+                    (tr("Einsetzen@@menü"), tr("Strg+V"), ed.einfuegen, bool(ed.kopiert)),
+                    (tr("Eigenschaften einsetzen"), tr("Umschalt+Strg+V"), ed.einstellungen_einfuegen, clip and clips)),
+                   ((tr("Standbild hinzufügen"), "", ed.standbild, True), (tr("Rückwärts wiedergeben") if not c or not c.get("rueck") else tr("Vorwärts wiedergeben"), "",
                                                                     lambda: ed.rueckwaerts(c), bool(c) and not endlos(c)),
-                    (tr("Ton abtrennen"), "", lambda: ed.ton_abtrennen(c), bool(c) and c["art"] == "video" and bool(c.get("hat_ton"))),
-                    (tr("Entsperren") if c and c.get("fest") else tr("Sperren"), "", ed.sperren, clip)),
-                   ((tr("Übergang am Anfang"), "", lambda: ed.uebergang(ed.gewaehlte()[0], True, "blende"), clip),
-                    (tr("Übergang am Ende"), "", lambda: ed.uebergang(ed.gewaehlte()[0], False, "blende"), clip)),
-                   ((tr("Marke setzen"), "N", ed.setze_marke, True), (tr("Alles wählen"), tr("Strg+A"), ed.alles_waehlen, True)))
+                    (tr("Audio trennen"), "", lambda: ed.ton_abtrennen(c), bool(c) and c["art"] == "video" and bool(c.get("hat_ton"))),
+                    (tr("Clip entsperren") if c and c.get("fest") else tr("Clip sperren"), "", ed.sperren, clip)),
+                   ((tr("Start-Übergang hinzufügen"), "", lambda: ed.uebergang(ed.gewaehlte()[0], True, "blende"), clip),
+                    (tr("End-Übergang hinzufügen"), "", lambda: ed.uebergang(ed.gewaehlte()[0], False, "blende"), clip)),
+                   ((tr("Marker hinzufügen"), "N", ed.setze_marke, True), (tr("Alles auswählen"), tr("Strg+A"), ed.alles_waehlen, True)))
         kasten = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_end=14)      # Platz für den Rollbalken
         rollen = Gtk.ScrolledWindow(child=kasten, hscrollbar_policy=Gtk.PolicyType.NEVER, overlay_scrolling=False, propagate_natural_height=True,
                                     max_content_height=max(200, round(ed.get_height() * 0.65)))        # passt auch auf kleine Bildschirme
@@ -594,7 +594,7 @@ class Zeitleiste(Gtk.DrawingArea):
         m = self.p.marke(nr)
         zeile = Gtk.Box(spacing=6)
         feld = Gtk.Entry(text=m["name"], placeholder_text=tr("Name, wird im Film ein Kapitel"), width_chars=26)
-        weg = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("Marke löschen"))
+        weg = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("Marker löschen"))
         zeile.append(feld)
         zeile.append(weg)
         fenster = Gtk.Popover(child=zeile)

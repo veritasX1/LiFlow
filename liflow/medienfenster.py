@@ -18,7 +18,7 @@ class Medienfenster(Adw.Dialog):
         self.helfer = ThreadPoolExecutor(4)
         self.spieler = self.spielknopf = None
         kopf = Adw.HeaderBar()
-        eigene = Gtk.Button(label=tr("Eigene Datei …"))
+        eigene = Gtk.Button(label=tr("Medien einsetzen …"))
         eigene.connect("clicked", lambda *_: (self.close(), self.ed.eigene_datei()))
         kopf.pack_start(eigene)
         self.arten = Adw.ToggleGroup(halign=Gtk.Align.CENTER)
@@ -167,7 +167,7 @@ class Medienfenster(Adw.Dialog):
         k.add_css_class("flat")
         k.connect("clicked", lambda *_: self.hoere(t, k))
         z.add_prefix(k)
-        n = Gtk.Button(label=tr("Einfügen"), valign=Gtk.Align.CENTER)
+        n = Gtk.Button(label=tr("Einsetzen@@medium"), valign=Gtk.Align.CENTER)
         n.connect("clicked", lambda *_: self.nimm(t))
         z.add_suffix(n)
         return z

@@ -1,5 +1,5 @@
 """Übersetzungen. Im Code stehen die deutschen Texte, tr() schlägt sie in sprachen/<kürzel>.json nach; fehlt einer, bleibt er deutsch.
-Platzhalter: tr("„{name}“ ist fertig.", name=…). Dasselbe Wort mit zwei Bedeutungen: tr("Einfügen@@menü"), gezeigt wird nur der Teil davor. Mehrzahl: Eintrag {"one": …, "other": …}, dann entscheidet n."""
+Platzhalter: tr("„{name}“ ist fertig.", name=…). Dasselbe Wort mit zwei Bedeutungen: tr("Einsetzen@@menü"), gezeigt wird nur der Teil davor. Mehrzahl: Eintrag {"one": …, "other": …}, dann entscheidet n."""
 import json
 import os
 from pathlib import Path

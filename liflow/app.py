@@ -36,7 +36,7 @@ class Start(Adw.ApplicationWindow):
         kasten = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=20, margin_top=8, margin_bottom=24, margin_start=24, margin_end=24)
         quellen = Adw.PreferencesGroup()
         kameras = aufnahme.kameras()
-        for name, titel, bild in (("ton", tr("Computerton"), "audio-speakers-symbolic"),
+        for name, titel, bild in (("ton", tr("Computeraudio"), "audio-speakers-symbolic"),
                                   ("mikrofon", tr("Mikrofon"), "audio-input-microphone-symbolic"),
                                   ("kamera", tr("Kamera"), "camera-web-symbolic")):
             z = Adw.SwitchRow(title=titel, active=einstellungen.WERTE[name])
@@ -48,16 +48,16 @@ class Start(Adw.ApplicationWindow):
             quellen.add(z)
         zeiten = (0, 1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120)
         jetzt = einstellungen.WERTE["hoechstens"]
-        z = Adw.ComboRow(title=tr("Selbst beenden"), model=Gtk.StringList.new([tr("nach {n} min", n=n) if n else tr("nie") for n in zeiten]),
+        z = Adw.ComboRow(title=tr("Aufnahme beenden nach"), model=Gtk.StringList.new([tr("{n} min", n=n) if n else tr("nie") for n in zeiten]),
                          selected=zeiten.index(jetzt) if jetzt in zeiten else 0)
         z.add_prefix(Gtk.Image(icon_name="alarm-symbolic"))
         z.connect("notify::selected", lambda z, _p: einstellungen.setze("hoechstens", zeiten[z.get_selected()]))
         quellen.add(z)
-        self.einfuegen = Adw.SwitchRow(title=tr("In das offene Projekt einfügen"), visible=False)
+        self.einfuegen = Adw.SwitchRow(title=tr("In das offene Projekt einsetzen"), visible=False)
         self.einfuegen.add_prefix(Gtk.Image(icon_name="list-add-symbolic"))
         quellen.add(self.einfuegen)
-        self.knopf = Gtk.Button(halign=Gtk.Align.CENTER, margin_top=14, tooltip_text=tr("Aufnahme starten"))
-        self.knopf.update_property([Gtk.AccessibleProperty.LABEL], [tr("Aufnahme starten")])
+        self.knopf = Gtk.Button(halign=Gtk.Align.CENTER, margin_top=14, tooltip_text=tr("Aufnehmen"))
+        self.knopf.update_property([Gtk.AccessibleProperty.LABEL], [tr("Aufnehmen")])
         self.knopf.add_css_class("aufnahmeknopf")
         self.knopf.connect("clicked", lambda *_: self.aufnehmen())
         self.quelle = Adw.ToggleGroup(halign=Gtk.Align.CENTER)
@@ -65,7 +65,7 @@ class Start(Adw.ApplicationWindow):
             self.quelle.add(Adw.Toggle(name=name, label=titel))
         self.quelle.set_active_name(einstellungen.WERTE["quelle"])
         self.quelle.connect("notify::active-name", lambda *_: einstellungen.setze("quelle", self.quelle.get_active_name()))
-        hilfe = Gtk.Label(label=tr("Beenden mit {KUERZEL} oder über das Symbol in der Menüleiste\nPause mit {PAUSE}, Marke setzen mit {MARKE}", KUERZEL=KUERZEL, PAUSE=PAUSE, MARKE=MARKE), wrap=True, justify=Gtk.Justification.CENTER)
+        hilfe = Gtk.Label(label=tr("Beenden mit {KUERZEL} oder über das Symbol in der Menüleiste\nPause mit {PAUSE}, Marker hinzufügen mit {MARKE}", KUERZEL=KUERZEL, PAUSE=PAUSE, MARKE=MARKE), wrap=True, justify=Gtk.Justification.CENTER)
         hilfe.add_css_class("leise")
         for w in (self.knopf, self.quelle, hilfe, quellen):
             kasten.append(w)
@@ -110,7 +110,7 @@ class Start(Adw.ApplicationWindow):
         """editor: Schnittfenster, in dessen Projekt die Aufnahme auf Wunsch kommt, oder None."""
         self.einfuegen.set_visible(bool(editor))
         if editor:
-            self.einfuegen.set_subtitle(GLib.markup_escape_text(tr("„{name}“, an der Abspielposition", name=editor.p.name)))
+            self.einfuegen.set_subtitle(GLib.markup_escape_text(tr("„{name}“, am Abspielzeiger", name=editor.p.name)))
 
     def weg(self, ordner):
         if self.get_application().editor_fuer(ordner):
@@ -305,7 +305,7 @@ class App(Adw.Application):
             m.set_priority(Gio.NotificationPriority.URGENT)         # bleibt stehen, bis es weitergeht
             m.set_default_action("app.pause")
             m.add_button(tr("Fortsetzen"), "app.pause")
-            m.add_button(tr("Beenden"), "app.beenden")
+            m.add_button(tr("Aufnahme stoppen"), "app.beenden")
             self.send_notification("pause", m)
         else:
             self.withdraw_notification("pause")

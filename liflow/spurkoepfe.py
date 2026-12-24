@@ -57,7 +57,7 @@ class Spurkoepfe(Gtk.Overlay):
             k.connect("toggled", lambda k: self.schalte(nr, feld, k.get_active()))
             kasten.append(k)
         knopf(aus, "view-conceal-symbolic" if aus else "view-reveal-symbolic", tr("Spur einblenden") if aus else tr("Spur ausblenden"), bild, "aus")
-        knopf(stumm, "audio-volume-muted-symbolic" if stumm else "audio-volume-high-symbolic", tr("Ton einschalten") if stumm else tr("Stummschalten"),
+        knopf(stumm, "audio-volume-muted-symbolic" if stumm else "audio-volume-high-symbolic", tr("Audio einschalten") if stumm else tr("Audio stummschalten"),
               ton, "stumm")
         griff = Gtk.Image(icon_name="list-drag-handle-symbolic", hexpand=True, tooltip_text=tr("Ziehen: Reihenfolge · untere Kante: Höhe"))
         kasten.append(griff)
