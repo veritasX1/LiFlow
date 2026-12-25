@@ -943,6 +943,106 @@ class Spuren(unittest.TestCase):
                     finally:
                         leser.zu()
 
+    # ---- Medien übernehmen ----
+    def test_uebernehmen(self):
+        """Passendes H.264 kommt unverändert ins Projekt, alles andere wird umgewandelt; beides mit Fortschritt."""
+        import subprocess
+        from liflow import medien
+        p = frisch()
+        bild = lambda *arg, s="640x360", d=6: ("-f", "lavfi", "-i", f"testsrc2=s={s}:r=30:d={d}", "-f", "lavfi", "-i", f"sine=d={d}", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", *arg)
+        summe = lambda d: subprocess.run(["ffmpeg", "-v", "error", "-i", d, "-map", "0:v", "-f", "framemd5", "-"], capture_output=True, text=True, check=True).stdout.split("\n#dimensions")[1]
+        faelle = {"kurz.mp4": (bild("-g", 60), True, False), "bbilder.mkv": (bild("-g", 60, "-bf", 3), True, False),
+                  "weit.mp4": (bild("-g", 400, "-keyint_min", 400, "-sc_threshold", 0, s="1280x720"), True, True), "offen.mp4": (bild("-g", 30, "-bf", 3, "-x264-params", "open-gop=1"), False, False),
+                  "breit.mp4": (bild("-g", 30, s="2560x1440", d=2), False, False), "pixel.mp4": (bild("-g", 30, "-vf", "setsar=4/3"), False, False),
+                  "zuschnitt.mp4": (bild("-g", 30, "-bsf:v", "h264_metadata=crop_left=20"), False, False), "mpeg4.mp4": (bild("-c:v", "mpeg4"), False, False)}
+        for name, (arg, gleich, traege) in faelle.items():
+            with self.subTest(name):
+                d = hilfe.ORT / name
+                hilfe.ff(*arg, d)
+                werte = []
+                e = medien.uebernehmen(p, d, werte.append)
+                neu = p.ordner / "medien" / e["datei"]
+                self.assertEqual((e["traege"], e["hat_ton"], e["typ"]), (traege, True, "video"))
+                self.assertEqual(summe(d) == summe(neu), gleich)
+                self.assertAlmostEqual(e["dauer"], medien.pruefe(d)[1], delta=0.1)
+                self.assertTrue(werte and max(werte) <= 1 and max(werte) > 0.5, werte)
+                if traege:
+                    ton = lambda x: subprocess.run(["ffmpeg", "-v", "error", "-i", x, "-map", "0:a", "-f", "md5", "-"], capture_output=True).stdout
+                    fassung = medien.reiche_nach(neu, werte.append)
+                    self.assertEqual((medien.pruefe(fassung)[2:], ton(fassung)), (medien.pruefe(neu)[2:], ton(neu)))
+                    self.assertLessEqual(medien._abstand(fassung, werte.append), 30 * 1280 * 720)
+                    fassung.unlink()
+
+    def test_keine_angaben(self):
+        """Titel, Ort, Gerät und im Bildstrom eingebettete Angaben kommen auch bei unverändert übernommenen Videos nicht ins Projekt."""
+        import re
+        from unittest import mock
+        from liflow import medien
+        p = frisch()
+        for name in ("angaben.mp4", "angaben.mkv"):
+            d = hilfe.ORT / name
+            hilfe.ff("-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=2", "-f", "lavfi", "-i", "sine=d=2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-g", 30, "-bf", 2,
+                     "-bsf:v", "h264_metadata=sei_user_data=086f3693-b7b3-4f2c-9653-21492feee5b8+GEHEIMSEI", "-c:a", "aac", "-ar", 48000, "-ac", 2, "-metadata", "title=GEHEIMTITEL",
+                     "-metadata", "location=+54.1+009.9/", "-metadata", "make=GEHEIMGERAET", "-metadata:s:v:0", "title=GEHEIMSPUR", "-metadata:s:a:0", "title=GEHEIMTON", d)
+            finde = lambda x: set(re.findall(rb"GEHEIM[A-Z]+|\+54\.1|x264 - core", x.read_bytes()))
+            self.assertIn(b"GEHEIMSEI", finde(d))
+            with mock.patch.object(medien, "_bild_neu", side_effect=AssertionError("wurde neu kodiert")):
+                neu = p.ordner / "medien" / medien.uebernehmen(p, d)["datei"]
+            self.assertEqual(finde(neu), set(), name)
+
+    def test_ton_kopieren(self):
+        """AAC mit 48 kHz in Stereo wird kopiert, anderes umgerechnet; ein Piepton bleibt in jedem Fall an seiner Stelle, auch bei später beginnendem Ton."""
+        import array
+        import subprocess
+        from unittest import mock
+        from liflow import medien
+        p = frisch()
+
+        def piep(d):
+            roh = array.array("h", subprocess.run(["ffmpeg", "-v", "error", "-i", d, "-map", "0:a", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"],
+                                                  capture_output=True, check=True).stdout)
+            bild = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", d], capture_output=True, text=True).stdout
+            return next(i for i, w in enumerate(roh) if abs(w) > 3000) / 48000 - float(bild)       # gegenüber dem ersten Bild
+        pakete = lambda d: subprocess.run(["ffmpeg", "-v", "error", "-i", d, "-map", "0:a", "-c", "copy", "-f", "adts", "-"], capture_output=True).stdout
+        for name, rate, kanaele, versatz, gleich in (("a.mp4", 48000, 2, 0, True), ("b.mkv", 48000, 2, 0, True), ("c.mp4", 48000, 2, 0.7, True), ("d.mkv", 48000, 2, 0.7, True),
+                                                     ("e.mp4", 44100, 2, 0, False), ("f.mp4", 48000, 1, 0, False)):
+            with self.subTest(name):
+                d = hilfe.ORT / f"ton-{name}"
+                hilfe.ff("-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=4", "-itsoffset", versatz, "-f", "lavfi", "-i", "sine=f=1000:d=3,volume=8:enable='gte(t,1)',volume=0:enable='lt(t,1)'", "-pix_fmt", "yuv420p",
+                         "-c:v", "libx264", "-g", 30, "-bf", 2, "-c:a", "aac", "-ar", rate, "-ac", kanaele, d)
+                neu = p.ordner / "medien" / medien.uebernehmen(p, d)["datei"]
+                self.assertEqual(pakete(d) == pakete(neu), gleich)
+                with mock.patch.object(medien, "_ton_passt", lambda _d: False):
+                    kodiert = p.ordner / "medien" / medien.uebernehmen(p, d)["datei"]
+                self.assertAlmostEqual(piep(neu), 1 + versatz, delta=0.03)
+                self.assertAlmostEqual(piep(neu), piep(kodiert), delta=0.002)
+
+    def test_uebernehmen_abbrechen(self):
+        """Abbrechen beendet ffmpeg sofort und lässt nichts zurück."""
+        import time
+        from liflow import medien, umgebung
+        p = frisch()
+        ordner = p.ordner / "medien"
+        d = hilfe.ORT / "lang.mp4"
+        hilfe.ff("-f", "lavfi", "-i", "testsrc2=s=2560x1440:r=30:d=20", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", d)
+        weit = hilfe.ORT / "lang-weit.mp4"
+        hilfe.ff("-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=20", "-c:v", "libx264", "-preset", "ultrafast", "-g", 600, "-pix_fmt", "yuv420p", weit)
+        vorher = set(ordner.glob("*"))
+
+        class Ab(Exception):
+            pass
+        for tat in (lambda f: medien.uebernehmen(p, d, f), lambda f: medien.reiche_nach(weit, f)):
+            zeit = []
+
+            def fortschritt(w):
+                if w > 0.02:
+                    zeit.append(time.monotonic())
+                    raise Ab
+            with self.assertRaises(Ab):
+                tat(fortschritt)
+            self.assertLess(time.monotonic() - zeit[0], 0.5)
+            self.assertEqual((set(ordner.glob("*")), umgebung.kinder(), list(hilfe.ORT.glob("*.neu"))), (vorher, [], []))
+
     # ---- Marken ----
     def test_marken(self):
         import json

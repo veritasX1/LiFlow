@@ -3,6 +3,7 @@ import copy
 import errno
 import shutil
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from .bild import bildkasten, zoom
 from .abspielleiste import Abspielleiste, dauer
 from .inspektor import Inspektor
 from .leinwand import Leinwand
-from .medien import uebernehmen
+from .medien import reiche_nach, uebernehmen
 from .medienfenster import Einstellungen, Medienfenster
 from .projekt import BILDRATEN, FORMATE, Projekt, wert
 from .spieler import Spieler
@@ -36,8 +37,11 @@ class Editor(Adw.ApplicationWindow):
     def __init__(self, app, ordner):
         p = Projekt(ordner)                 # vor dem Fenster: Was sich nicht lesen lässt, hinterlässt keins
         super().__init__(application=app, default_width=1280, default_height=760)
+        self.wandelt = set()                # Fäden, in denen gerade ffmpeg für den Projektordner arbeitet
+        self.versucht = set()               # Marken träger Videos, die in dieser Sitzung schon dran waren
         try:
             self.richte_ein(p)
+            GLib.idle_add(self.reiche_nach)
         except BaseException:               # ein halbes, nie gezeigtes Fenster hielte LiFlow unsichtbar am Leben
             for teil in ("spieler", "leinwand"):
                 if hasattr(self, teil):
@@ -636,6 +640,13 @@ class Editor(Adw.ApplicationWindow):
                 raise frei.Abgebrochen
             GLib.idle_add(lambda: meldung.set_title(tr("„{value}“ wird geladen: {round} % von {mb} MB", value=titel[:40], round=round(p * 100), mb=max(1, round(n / 1e6)))))
 
+        def vorbereitet(p):
+            if ab or self.geschlossen:
+                raise frei.Abgebrochen
+            self.wandelt.add(threading.current_thread())
+            if p:
+                GLib.idle_add(lambda: meldung.set_title(tr("„{value}“ wird vorbereitet: {round} %", value=titel[:40], round=round(p * 100))))
+
         def fertig(daten, fehler):
             self.holt -= 1
             meldung.dismiss()
@@ -647,6 +658,7 @@ class Editor(Adw.ApplicationWindow):
             if fehler:
                 self.fehler(tr("Das Medium ließ sich nicht einsetzen"), fehler)
                 return False
+            traege = daten.pop("traege", False)
             daten.update(titel=titel)
             if angabe:
                 daten["quelle"] = angabe
@@ -658,18 +670,74 @@ class Editor(Adw.ApplicationWindow):
             self.gehe(t)
             self.waehle(("clip", c["nr"]))
             self.geaendert()
+            if traege:
+                try:
+                    (self.p.ordner / "medien" / (daten["datei"] + ".traege")).touch()
+                except OSError:
+                    traceback.print_exc()
+                self.reiche_nach()
             return False
 
         def arbeit():
             try:
-                daten, fehler = uebernehmen(self.p, quelle(fortschritt)), None
+                daten, fehler = uebernehmen(self.p, quelle(fortschritt), vorbereitet), None
             except Exception as e:
                 daten, fehler = None, str(e) or type(e).__name__
+            self.wandelt.discard(threading.current_thread())
             GLib.idle_add(fertig, daten, fehler)
             frei.raeume_auf()
             medienserver.raeume_auf()
         threading.Thread(target=arbeit, daemon=True).start()
 
+    def reiche_nach(self):
+        """Träge Videos sind schon im Projekt und haben eine Marke „….traege“ daneben. Eins nach dem anderen bekommt im Hintergrund die Fassung, in der das
+        Springen schnell geht; die Marke übersteht Schließen, Umziehen und Kopieren. Klappt es nicht, bleibt alles, wie es ist."""
+        ordner = self.p.ordner
+        marke = next((m for m in sorted((ordner / "medien").glob("*.traege")) if m not in self.versucht and m.with_suffix("").exists()), None)
+        if self.reicht_nach or self.geschlossen or not marke:
+            return False
+        self.versucht.add(marke)
+        self.reicht_nach = True
+        datei = marke.with_suffix("")
+        vorbei = lambda: self.geschlossen or self.p.ordner != ordner        # nach einem Umzug beginnt es dort von vorn
+
+        def weiter(_p):
+            if vorbei():
+                raise frei.Abgebrochen
+
+        def fertig(neu):
+            if neu and not vorbei() and (self.spieler.laeuft or self.kopie and not self.kopie["fertig"]):
+                return True                                 # gleich noch einmal: erst, wenn niemand liest
+            self.reicht_nach = False
+            try:
+                if neu and vorbei():
+                    neu.unlink(missing_ok=True)
+                elif neu:
+                    neu.replace(datei)
+                    marke.unlink(missing_ok=True)
+                    self.leinwand.bilder.zu()
+                    self.zeitleiste.bilder.fertig.pop((datei, 0), None)     # mit mehr Schlüsselbildern werden auch die kleinen Bilder genauer
+                    self.zeitleiste.queue_draw()
+                    self.neu_zeichnen()
+            except OSError:
+                traceback.print_exc()
+            self.reiche_nach()
+            return False
+
+        def arbeit():
+            neu = None
+            self.wandelt.add(threading.current_thread())
+            try:
+                neu = reiche_nach(datei, weiter)
+            except Exception:
+                if not vorbei():
+                    traceback.print_exc()
+            self.wandelt.discard(threading.current_thread())
+            GLib.idle_add(lambda: fertig(neu) and GLib.timeout_add(500, fertig, neu) and False)
+        threading.Thread(target=arbeit, daemon=True).start()
+        return False
+
+    reicht_nach = False
     geschlossen = False
     kopie = None                                # läuft gerade „Sichern unter …“: {"ab": abbrechen, …}
     holt = 0                                    # Medien, die gerade in den Projektordner kommen
@@ -1093,6 +1161,8 @@ class Editor(Adw.ApplicationWindow):
         self.set_title(self.p.name)
         self.set_focus(None)
         self.geaendert()
+        self.versucht.clear()
+        self.reiche_nach()
 
     # ---- Sichern und Öffnen ----
     def projektmenue(self):
@@ -1414,6 +1484,11 @@ class Editor(Adw.ApplicationWindow):
             self.kopie["ab"] = True
 
         def raeume():
+            ende = time.monotonic() + 1.5
+            for f in list(self.wandelt):                    # ffmpeg endet sofort; hier nur warten, bis die halbe Datei weg ist
+                f.join(max(0, ende - time.monotonic()))
+            for d in (self.p.ordner / "medien").glob("m*.mp4.neu"):
+                d.unlink(missing_ok=True)
             if not (app.ziel and app.ziel[0] is self):      # dorthin wird gerade aufgenommen
                 self.p.entferne_unberuehrtes()
         for tat in (lambda: self.schnitt_ende(False), self.halt, self.p.sichern, self.spieler.zu, self.leinwand.zu, self.zeitleiste.bilder.zu, raeume):

@@ -1564,7 +1564,7 @@ def sichern_und_oeffnen(app):
 def medien(app):
     """Medienfenster: Quellenzeichen, Quellen einzeln abschalten, Laden abbrechen."""
     from unittest import mock
-    from liflow import einstellungen, frei, quellen
+    from liflow import einstellungen, frei, quellen, umgebung
     from liflow.medienfenster import Einstellungen, Medienfenster
     e = app.oeffne(hilfe.projekt("Medien", schnitt=False))
     yield 800
@@ -1621,6 +1621,76 @@ def medien(app):
     assert (e.holt, len(e.p.clips), [x for x in ordner.glob("*") if x not in vorher]) == (0, n, []), (e.holt, len(e.p.clips), n, list(ordner.glob("*")))
     e.medium_holen(lambda _f: bilder[0], "Klein")
     yield from warte_auf(lambda: len(e.p.clips) == n + 1, 10000)
+
+    # Umwandeln zeigt den Fortschritt und lässt sich abbrechen; passendes H.264 ist gleich da und wird im Hintergrund schnittfreundlich
+    gross, weit = e.p.ordner.parent.parent / "gross.mp4", e.p.ordner.parent.parent / "weit.mp4"
+    x264 = ("-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=2560x1440:r=30:d=25", *x264, gross], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=10", *x264, "-g", "400", "-sc_threshold", "0", weit], check=True)
+    n, vorher = len(e.p.clips), set(ordner.glob("*"))
+    e.medium_holen(lambda _f: gross, "Groß")
+    steht = lambda: next((t for t in map(str, text(e)) if t.startswith("„Groß“ wird vorbereitet: ")), None)
+    yield from warte_auf(steht, 8000)
+    print("Anzeige:", steht())
+    foto(e, "m5-vorbereiten")
+    ab = time.monotonic()
+    next(w for w in alle(e) if isinstance(w, Gtk.Button) and w.get_label() == tr("Abbrechen") and w.get_mapped()).emit("clicked")
+    yield from warte_auf(lambda: not e.holt, 3000)
+    print(f"Abbrechen: {time.monotonic() - ab:.2f} s")
+    assert (len(e.p.clips), set(ordner.glob("*")), umgebung.kinder()) == (n, vorher, []), (n, umgebung.kinder(), list(ordner.glob("*")))
+    ab = time.monotonic()
+    e.medium_holen(lambda _f: weit, "Weit")
+    yield from warte_auf(lambda: len(e.p.clips) == n + 1, 10000)
+    datei = ordner / e.p.clip(e.auswahl[1])["datei"]
+    erst = datei.stat().st_ino
+    print(f"Im Projekt nach {time.monotonic() - ab:.2f} s")
+    yield from warte_auf(lambda: datei.stat().st_ino != erst, 15000)
+    print(f"Schnittfreundlich nach {time.monotonic() - ab:.2f} s")
+    e.gehe(e.spieler.t + 1)
+    yield 500
+    foto(e, "m6-getauscht")
+    assert not list(ordner.glob("*.neu"))
+    # Fenster zu, während noch gearbeitet wird
+    e.medium_holen(lambda _f: weit, "Weit")
+    yield from warte_auf(lambda: list(ordner.glob("*.neu")), 10000)
+    e.medium_holen(lambda _f: gross, "Groß")
+    yield from warte_auf(steht, 8000)
+    da = len(set(ordner.glob("*.mp4"))) - 1
+    e.close()
+    yield 400
+    assert (len(set(ordner.glob("*.mp4"))), list(ordner.glob("*.neu")), umgebung.kinder()) == (da, [], []), (da, list(ordner.glob("*")), umgebung.kinder())
+
+    # Beim nächsten Öffnen geht es weiter; Umbenennen und „Sichern unter …“ währenddessen lassen nichts liegen
+    rest = lambda o, *arten: sorted(d.name for a in arten for d in (o / "medien").glob("*." + a))
+    alt = e.p.ordner
+    assert len(rest(alt, "traege")) == 1, rest(alt, "*")
+    e = app.oeffne(alt)
+    yield from warte_auf(lambda: rest(alt, "neu"), 10000)
+    e.titel.set_text("Umbenannt")
+    e.titel.start_editing()
+    e.titel.get_delegate() and e.titel.get_delegate().set_text("Umbenannt")
+    e.titel.stop_editing(True)
+    yield from warte_auf(lambda: e.p.ordner != alt, 5000)
+    umbenannt = e.p.ordner
+    assert not alt.exists() and rest(umbenannt, "traege")
+    yield from warte_auf(lambda: rest(umbenannt, "neu") and e.reicht_nach, 5000)
+    e.sichern_unter()
+    yield 400
+    e.dialog.name.set_text("Kopie")
+    e.dialog.emit("response", "ja")
+    yield from warte_auf(lambda: e.p.ordner.name == "Kopie.liflow", 15000)
+    assert rest(umbenannt, "traege") and rest(e.p.ordner, "traege")
+    yield from warte_auf(lambda: not rest(e.p.ordner, "traege", "neu"), 20000)
+    yield 500
+    assert not rest(umbenannt, "neu") and not e.reicht_nach, rest(umbenannt, "*")
+    from liflow import medien as med
+    d = max(e.p.ordner.glob("medien/m*.mp4"), key=lambda x: x.stat().st_mtime)
+    assert med._abstand(d, lambda _p: None) <= 30 * 1280 * 720
+    e.close()
+    yield 400
+    # auch das Original holt es beim Öffnen nach
+    e = app.oeffne(umbenannt)
+    yield from warte_auf(lambda: not rest(umbenannt, "traege", "neu"), 20000)
     e.close()
     yield 400
 

@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.en.md) · [Français](README.fr.md)
 
-Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.2.1.
+Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.2.4.
 
 ![Schnittfenster mit Vorschau und Spuren](docs/bilder/schnitt-de.png)
 

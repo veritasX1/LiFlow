@@ -87,6 +87,7 @@
 "Hier ist kein Platz für einen Untertitel.": "There is no room for a caption here.",
 "In der Datei stehen keine Untertitel für diesen Film.": "The file contains no captions for this movie.",
 "Hier lässt sich nichts teilen.": "Nothing to split here.",
+"„{value}“ wird vorbereitet: {round} %": "“{value}” is being prepared: {round}%",
 "„{value}“ wird vorbereitet …": "Preparing “{value}”…",
 "Hier lässt sich nichts kürzen.": "Nothing to trim here.",
 "Der letzte Clip bleibt erhalten.": "The last clip has to stay.",

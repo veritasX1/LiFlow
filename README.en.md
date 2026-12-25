@@ -2,7 +2,7 @@
 
 [Deutsch](README.md) · **English** · [Français](README.fr.md)
 
-Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2.1.
+Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2.4.
 
 ![Editor with preview and tracks](docs/bilder/schnitt-en.png)
 

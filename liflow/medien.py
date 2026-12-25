@@ -60,62 +60,136 @@ class Teil:
         self.bruecke, self.ab, self.laenge, self.groesse, self.fortschritt = bruecke, ab, laenge, groesse, fortschritt
 
 
-def uebernehmen(projekt, datei):
-    """Datei ins Projekt holen (läuft im Hintergrund) → Angaben für den Clip."""
-    if not isinstance(datei, Teil):
-        return _uebernehmen(projekt, datei)
-    with datei.bruecke as b:
-        vorher = set((projekt.ordner / "medien").glob("*"))
-        try:
-            aus = _uebernehmen(projekt, b.url, datei)
+def uebernehmen(projekt, datei, fortschritt=lambda p: None):
+    """Datei ins Projekt holen (läuft im Hintergrund) → Angaben für den Clip. fortschritt(0–1) bricht ab, indem es eine Ausnahme wirft;
+    dann und bei jedem Fehler bleibt nichts zurück."""
+    name, ordner = f"m{time.time_ns() // 1000}", projekt.ordner / "medien"
+    teil = datei if isinstance(datei, Teil) else None
+    try:
+        if not teil:
+            return _uebernehmen(ordner, name, datei, fortschritt)
+        with teil.bruecke as b:
+            try:
+                aus = _uebernehmen(ordner, name, b.url, lambda p: teil.fortschritt(p, teil.groesse), teil)
+            except BaseException as e:
+                if b.fehler and b.fehler is not e:
+                    raise b.fehler from e
+                raise
             if b.fehler:
                 raise b.fehler
             return aus
-        except BaseException as e:
-            for p in set((projekt.ordner / "medien").glob("*")) - vorher:
-                if p.name.startswith(datei.name):               # nur was dieser Lauf angelegt hat
-                    shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
-            if b.fehler and b.fehler is not e:
-                raise b.fehler from e
-            raise
+    except BaseException:
+        for p in ordner.glob(name + "*"):
+            shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+        raise
 
 
-def _uebernehmen(projekt, datei, teil=None):
+def _lies(befehl, zeile, env=None):
+    """Programm laufen lassen und jede Zeile weitergeben. Wirft zeile() eine Ausnahme, endet das Programm sofort."""
+    with tempfile.TemporaryFile("w+") as f:
+        e = subprocess.Popen(befehl, stdout=subprocess.PIPE, stderr=f, text=True, env=env)
+        try:
+            for z in e.stdout:
+                zeile(z)
+            rc = e.wait()
+        finally:
+            if e.poll() is None:
+                e.kill()
+                e.wait()
+            e.stdout.close()
+        f.seek(0)
+        return rc, f.read()
+
+
+def _ffmpeg(datei, *arg, vor=(), env=None, dauer=0, fortschritt=lambda p: None, leise=False):
+    def zeile(z):
+        if m := re.match(r"out_time_us=(\d+)", z):
+            fortschritt(min(1, int(m[1]) / 1e6 / dauer) if dauer else 0)
+        elif z.startswith("progress="):                     # kommt auch, solange es noch keine Zeit gibt
+            fortschritt(0) if not dauer else None
+    fortschritt(0)
+    rc, meldung = _lies([*(("nice", "-n", "15") if leise else ()), "ffmpeg", "-progress", "pipe:1", "-nostats", "-stats_period", "0.2", "-v", "error", "-nostdin", "-y", *vor,
+                         "-i", str(datei), "-map_metadata", "-1", *arg], zeile, env)      # Ort, Gerät und Titel gehen niemanden etwas an
+    if rc:
+        raise MedienFehler(tr("Die Datei ließ sich nicht umwandeln: ") + meldung.replace(str(datei), "").strip()[-200:])
+
+
+# So viele Bildpunkte dürfen zwischen zwei Schlüsselbildern liegen, damit das Springen flüssig bleibt (gemessen: 720p mit 3 s Abstand im Mittel 0,17 s)
+SPRUNGWEITE = 100_000_000
+
+
+def _abstand(datei, fortschritt):
+    """Bildpunkte zwischen zwei Schlüsselbildern, wenn sich das Bild ohne Neukodieren verwenden lässt, sonst None."""
+    aus = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-show_entries", "format=format_name", "-of", "json", str(datei)], capture_output=True, text=True)
+    d = json.loads(aus.stdout or "{}")
+    v = next(iter(d.get("streams", [])), {})
+    if not (v.get("codec_name") == "h264" and v.get("pix_fmt") == "yuv420p" and v["width"] <= 1920 and v["width"] % 2 == v["height"] % 2 == 0
+            and v.get("sample_aspect_ratio", "1:1") in ("1:1", "0:1") and v.get("field_order", "unknown") in ("progressive", "unknown")
+            and v.get("color_range", "tv") in ("tv", "unknown") and v.get("color_space", "unknown") in ("unknown", "bt709", "smpte170m", "bt470bg")
+            and v.get("color_transfer", "unknown") in ("unknown", "bt709", "smpte170m", "iec61966-2-1")
+            and not any(x.get("rotation") for x in v.get("side_data_list", []))
+            and {"mp4", "matroska"} & set(d.get("format", {}).get("format_name", "").split(","))):
+        return None
+    n = weit = 0
+    beginn, gut = None, True
+
+    def zeile(z):
+        nonlocal n, weit, beginn, gut
+        zeit, _, art = z.strip().partition(",")
+        if not art or zeit == "N/A":
+            gut = gut and not z.strip()
+            return
+        if "K" in art:
+            n, beginn = 0, float(zeit)
+        elif beginn is None or float(zeit) < beginn:        # Bilder vor dem Schlüsselbild wären nach einem Sprung kaputt
+            gut = False
+        n += 1
+        weit = max(weit, n)
+        if n % 30 == 0:
+            fortschritt(0)
+    rc, _m = _lies(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", str(datei)], zeile)
+    return weit * v["width"] * v["height"] if gut and weit and not rc else None
+
+
+def _ton_passt(datei):
+    """AAC-LC mit 48 kHz in Stereo aus MP4 oder Matroska bleibt, wie es ist: Bei langen Filmen kostete sonst fast nur noch der Ton Zeit."""
+    aus = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name,profile,sample_rate,channels:format=format_name", "-of", "json", str(datei)],
+                         capture_output=True, text=True)
+    d = json.loads(aus.stdout or "{}")
+    a = next(iter(d.get("streams", [])), {})
+    return (a.get("codec_name"), a.get("profile"), a.get("sample_rate"), a.get("channels")) == ("aac", "LC", "48000", 2) and \
+        bool({"mp4", "matroska"} & set(d.get("format", {}).get("format_name", "").split(",")))
+
+
+def _lesbar(datei, masse):
+    """Zeigt der eigene Leser das Bild in voller Größe? Ein Zuschnitt am linken Rand etwa bliebe sonst stehen."""
+    leser = Leser(datei)
+    try:
+        leser.ruecke(0)
+        s = leser.jetzt and leser.jetzt[1].get_caps().get_structure(0)
+        return bool(s) and (s.get_value("width"), s.get_value("height")) == tuple(masse)
+    finally:
+        leser.zu()
+
+
+def _bild_neu(kennlinie=None):
+    """(vor, Einstellungen, Umgebung), um ein Bild schnittfreundlich neu zu kodieren: H.264, höchstens 1920 breit, jede Sekunde ein Schlüsselbild."""
     from .ausgabe import _encoder, hardware_da
-    typ, dauer, ton, masse, kennlinie = _pruefe(datei)
-    ordner = projekt.ordner / "medien"
-    ordner.mkdir(exist_ok=True)
-    name = f"m{time.time_ns() // 1000}"
-    schnitt = ()
-    if teil:
-        teil.name = name
-        if teil.ab is not None:
-            schnitt, dauer = ("-ss", f"{teil.ab:.3f}", "-t", f"{teil.laenge:.3f}"), teil.laenge
+    env = umgebung.mit_treiber()
+    vor, filt, code = _encoder(hardware_da(env), 20)
+    return vor, ["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='trunc(min(1920,iw*sar)/2)*2':-2,setsar=1," + hdr_filter(kennlinie) + filt, *code, "-g", "30", "-bf", "0",
+                 "-colorspace", "bt709"], env
 
-    def ff(*arg, vor=(), env=None):
-        befehl = ["ffmpeg", "-v", "error", "-nostdin", "-y", *vor, *schnitt, "-i", str(datei), "-map_metadata", "-1", *arg]        # Ort, Gerät und Titel gehen niemanden etwas an
-        if not teil:
-            e = subprocess.run(befehl, capture_output=True, text=True, env=env)
-            rc, meldung = e.returncode, e.stderr
-        else:
-            with tempfile.TemporaryFile("w+") as f:
-                e = subprocess.Popen([*befehl[:1], "-progress", "pipe:1", "-nostats", *befehl[1:]], stdout=subprocess.PIPE, stderr=f, text=True, env=env)
-                try:
-                    for zeile in e.stdout:                      # kommt etwa jede halbe Sekunde
-                        if (m := re.match(r"out_time_us=(\d+)", zeile)) or zeile.startswith("progress="):
-                            stand = int(m[1]) / 1e6 if m else 0
-                            if m or not dauer:
-                                teil.fortschritt(min(1, stand / dauer) if dauer else 0, teil.groesse)
-                    rc = e.wait()
-                finally:
-                    if e.poll() is None:
-                        e.kill()
-                        e.wait()
-                    e.stdout.close()
-                f.seek(0)
-                meldung = f.read().replace(str(datei), "")
-        if rc:
-            raise MedienFehler(tr("Die Datei ließ sich nicht umwandeln: ") + meldung.strip()[-200:])
+
+def _uebernehmen(ordner, name, datei, fortschritt, teil=None):
+    typ, dauer, ton, masse, kennlinie = _pruefe(datei)
+    ordner.mkdir(exist_ok=True)
+    schnitt = ()
+    if teil and teil.ab is not None:
+        schnitt, dauer = ("-ss", f"{teil.ab:.3f}", "-t", f"{teil.laenge:.3f}"), teil.laenge
+
+    def ff(*arg, vor=(), env=None, dauer=dauer):
+        _ffmpeg(datei, *arg, vor=(*vor, *schnitt), env=env, dauer=dauer, fortschritt=fortschritt)
     if typ == "musik":
         ziel = name + ".m4a"
         ff("-vn", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", str(ordner / ziel))
@@ -127,16 +201,41 @@ def _uebernehmen(projekt, datei, teil=None):
         return {"typ": typ, "datei": ziel, "seite": b / h}
     if typ == "folge":
         (ordner / name).mkdir()
-        ff("-t", "8", "-vf", "fps=15,scale='min(640,iw)':-1", "-pix_fmt", "rgba", str(ordner / name / "%04d.png"))
+        ff("-t", "8", "-vf", "fps=15,scale='min(640,iw)':-1", "-pix_fmt", "rgba", str(ordner / name / "%04d.png"), dauer=min(dauer, 8))
         n = len(list((ordner / name).iterdir()))
         return {"typ": typ, "datei": name, "bilder": n, "seite": masse[0] / masse[1]}
     ziel = name + ".mp4"
-    env = umgebung.mit_treiber()
-    vor, filt, code = _encoder(hardware_da(env), 20)
-    ff("-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='trunc(min(1920,iw*sar)/2)*2':-2,setsar=1," + hdr_filter(kennlinie) + filt, *code, "-g", "30", "-bf", "0", "-colorspace",
-       "bt709", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(ordner / ziel), vor=vor, env=env)
+    tonart = ["-c:a", "copy"] if not teil and _ton_passt(datei) else ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+    weit = None if teil else _abstand(datei, fortschritt)
+    if weit:
+        try:
+            # filter_units: Auch im Bildstrom selbst können Angaben zu Gerät, Ort oder Programm stehen (SEI); fürs Bild werden sie nicht gebraucht
+            ff("-map", "0:v:0", "-map", "0:a:0?", "-map_chapters", "-1", "-c:v", "copy", "-bsf:v", "filter_units=remove_types=6", *tonart, str(ordner / ziel))
+            if not _lesbar(ordner / ziel, masse):
+                weit = None
+        except MedienFehler:
+            weit = None
+    if not weit:
+        vor, code, env = _bild_neu(kennlinie)
+        ff(*code, *tonart, str(ordner / ziel), vor=vor, env=env)
     _t, dauer, ton, masse = pruefe(ordner / ziel)
-    return {"typ": typ, "datei": ziel, "dauer": dauer, "hat_ton": ton, "seite": masse[0] / masse[1], "masse": masse}
+    return {"typ": typ, "datei": ziel, "dauer": dauer, "hat_ton": ton, "seite": masse[0] / masse[1], "masse": masse, "traege": bool(weit) and weit > SPRUNGWEITE}
+
+
+def reiche_nach(datei, fortschritt):
+    """Zu einem unverändert übernommenen Video die schnittfreundliche Fassung daneben anlegen → „….neu“, bereit zum Tauschen. Ton und Länge bleiben."""
+    neu = datei.with_name(datei.name + ".neu")              # „.neu“ kommt nicht mit in Kopien des Projekts
+    try:
+        _t, dauer, ton, masse = pruefe(datei)
+        vor, code, env = _bild_neu()
+        _ffmpeg(datei, *code, "-c:a", "copy", "-f", "mp4", str(neu), vor=vor, env=env, dauer=dauer, fortschritt=fortschritt, leise=True)
+        _t, dauer2, ton2, masse2 = pruefe(neu)
+        if abs(dauer2 - dauer) > 0.1 or (ton2, masse2) != (ton, masse):
+            raise MedienFehler(f"{dauer} {masse} → {dauer2} {masse2}")
+        return neu
+    except BaseException:
+        neu.unlink(missing_ok=True)
+        raise
 
 
 class Bildquellen:

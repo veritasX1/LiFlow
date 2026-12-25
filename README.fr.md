@@ -2,7 +2,7 @@
 
 [Deutsch](README.md) · [English](README.en.md) · **Français**
 
-Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). Version 1.2.1.
+Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). Version 1.2.4.
 
 ![Éditeur avec aperçu et pistes](docs/bilder/schnitt-fr.png)
 
