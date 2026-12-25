@@ -21,8 +21,8 @@ assert "lf." in os.environ["WAYLAND_DISPLAY"], "nur in der unsichtbaren Sitzung"
 
 
 def foto(w, name):
-    b, h = w.get_width(), w.get_height()
     for _i in range(200):                               # ohne Aufbau des Fensters gibt es noch nichts zu zeichnen
+        b, h = w.get_width(), w.get_height()
         s = Gtk.Snapshot()
         Gtk.WidgetPaintable.new(w).snapshot(s, b, h)
         if knoten := s.to_node():
@@ -1773,6 +1773,88 @@ def eigene_server(app):
     yield 400
 
 
+def rettung_ablauf(app):
+    """Liegen gebliebene Aufnahmen: in der Liste erkennbar, beim Öffnen hergestellt; Absturz mitten in der Aufnahme; Unlesbares nennt den Ort."""
+    from liflow import ablegen, rettung, umgebung
+    offen = {"basis": 0, "breite": 0, "hoehe": 0, "kamera": False, "ton": True, "mikrofon": False, "beginn": 0, "offen": {"fenster": False, "pausen": []}}
+
+    def roh(ordner, mit=True, ganz=0.8):
+        """Eine abgeschnittene Matroska-Datei, wie sie nach einem Absturz daliegt."""
+        ordner.mkdir(parents=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x480:r=30:d=4", "-f", "lavfi", "-i", "sine=d=4", "-pix_fmt", "yuv420p", "-g", "30", "-c:a", "aac", "-cluster_time_limit", "250",
+                        ordner / "x.mkv"], check=True)
+        daten = (ordner / "x.mkv").read_bytes()
+        (ordner / "x.mkv").unlink()
+        (ordner / rettung.ROH).write_bytes(daten[:int(len(daten) * ganz)])
+        if mit:
+            (ordner / "aufnahme.json").write_text(json.dumps(offen))
+    wo = umgebung.ablage()
+    a, b, c = wo / "Abgestürzt.liflow", wo / "Ohne Angaben.liflow", wo / "Unlesbar.liflow"
+    roh(a)
+    roh(b, False)
+    c.mkdir()
+    (c / rettung.ROH).write_bytes(b"nichts" * 1000)
+    assert set(ablegen.letzte()) >= {a, b, c}
+    app.zeige_start()
+    yield 900
+    foto(app.start, "r1-liste")
+    texte = {z.get_title(): z.get_subtitle() for z in app.start.zeilen}
+    assert all(texte[n].startswith(tr("Unterbrochen, beim Öffnen wiederhergestellt")) for n in ("Abgestürzt", "Ohne Angaben")), texte
+    for ordner in (a, b):
+        assert app.oeffne(ordner, fragen=False) is None
+        yield from warte_auf(lambda: app.editor_fuer(ordner), 15000)
+        yield 700
+        e = app.editor_fuer(ordner)
+        assert 2.2 < e.p.laenge < 4 and not rettung.noetig(ordner) and not (ordner / rettung.ROH).exists(), (e.p.laenge, list(ordner.iterdir()))
+        assert e.get_visible_dialog() is not None
+        if ordner == a:
+            foto(e, "r2-hergestellt")
+        e.get_visible_dialog().force_close()
+        yield 300
+    # nicht zu retten: nichts wird gelöscht, die Meldung nennt den Ort
+    assert app.oeffne(c, fragen=False) is None
+    yield from warte_auf(lambda: app.start and app.start.get_visible_dialog(), 15000)
+    yield 500
+    foto(app.start, "r3-unlesbar")
+    assert str(c / rettung.ROH) in app.start.get_visible_dialog().get_body() and "Errno" not in app.start.get_visible_dialog().get_body() and (c / rettung.ROH).stat().st_size == 6000
+    app.start.get_visible_dialog().force_close()
+    yield 600
+    print("weitere Aufnahme")
+    # weitere Aufnahme in einem offenen Projekt, der Aufnahmeprozess stürzt ab: Sie kommt trotzdem an ihre Stelle
+    e = app.editor_fuer(a)
+    lang = e.p.laenge
+    app.ziel, app.ordner = (e, 1.0), e.p.neuer_aufnahmeordner()
+    roh(app.ordner)
+    (app.ordner / rettung.WARTET).touch()
+    app.halte()
+    app.fertig({"art": "fehler", "fehler": "abgestürzt"})
+    yield from warte_auf(lambda: e.p.laenge > lang + 2, 15000)
+    yield 500
+    assert not (e.p.ordner / "weitere/1" / rettung.WARTET).exists() and any(abs(x["ab"] - 1.0) < 1e-6 and x["art"] == "film" and x["von"] >= 1e5 for x in e.p.clips)
+    foto(e, "r4-weitere")
+    if e.get_visible_dialog():
+        e.get_visible_dialog().force_close()
+    # LiFlow selbst war weg, bevor die Aufnahme in den Film kam: beim nächsten Öffnen kommt sie ans Ende
+    lang = e.p.laenge
+    e.close()
+    yield 500
+    n = a / "weitere/2"
+    roh(n)
+    (n / rettung.WARTET).touch()
+    app.oeffne(a, fragen=False)
+    yield from warte_auf(lambda: app.editor_fuer(a), 15000)
+    yield 700
+    e = app.editor_fuer(a)
+    assert e.p.laenge > lang + 2 and not (n / rettung.WARTET).exists(), (e.p.laenge, lang)
+    e.close()
+    yield 400
+    # noch einmal geöffnet: nichts kommt doppelt
+    assert app.oeffne(a, fragen=False)
+    yield 500
+    assert abs(app.editor_fuer(a).p.laenge - e.p.laenge) < 1e-6
+    yield 300
+
+
 def immich(app):
     """Immich neben Emby: Maske, Alben, Live-Foto. Alles gegen den Nachbau."""
     from unittest import mock
@@ -1857,6 +1939,8 @@ def alle(w):
 
 
 def main():
+    if os.environ.get("ABLAUF") == "rettung":
+        laufe(rettung_ablauf)
     if os.environ.get("ABLAUF") == "immich":
         laufe(immich)
     if os.environ.get("ABLAUF") == "server":
@@ -1874,7 +1958,7 @@ def main():
 def laufe(was):
     app = App()
     app.register(None)
-    app.hold()
+    app.halte()
     ergebnis = [1]
     gang = was(app)
 

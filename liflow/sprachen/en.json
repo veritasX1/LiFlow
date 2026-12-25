@@ -534,5 +534,18 @@
 "{name} braucht einen API-Schlüssel statt Benutzer und Passwort.": "{name} needs an API key instead of user and password.",
 "Live-Foto einsetzen": "Insert live photo",
 "Als Video": "As video",
-"Als Foto": "As photo"
+"Als Foto": "As photo",
+"Diese Aufnahme läuft noch.": "This recording is still running.",
+"Zum Wiederherstellen ist zu wenig Speicherplatz frei.": "Not enough free disk space to restore it.",
+"In dieser Aufnahme ist kein Bild.": "This recording contains no picture.",
+"Der Film lässt sich nicht lesen.": "The film cannot be read.",
+"Die Aufnahme lässt sich nicht von selbst wiederherstellen.": "The recording cannot be restored automatically.",
+"Unterbrochen, beim Öffnen wiederhergestellt": "Interrupted, restored when opened",
+"Die Aufnahme wird gesichert …": "Saving the recording…",
+"Die Aufnahme wird wiederhergestellt …": "Restoring the recording…",
+"Aufnahme wiederhergestellt": "Recording restored",
+"Sie war nicht richtig beendet worden. Bitte sieh kurz nach, ob alles da ist.": "It had not been finished properly. Please check briefly that everything is there.",
+"Das Projekt lässt sich nicht öffnen": "The project cannot be opened",
+"Deine Aufnahme ist noch da, LiFlow löscht sie nicht:\n{ort}\n\nGrund: {fehler}": "Your recording is still there, LiFlow does not delete it:\n{ort}\n\nReason: {fehler}",
+"Die Aufnahme ließ sich nicht weiter speichern. Alles bis dahin ist gesichert.": "The recording could not be saved any further. Everything up to that point is saved."
 }

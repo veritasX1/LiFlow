@@ -38,6 +38,7 @@ Les frappes au clavier ne sont pas lues : LiFlow n’ouvre pas les claviers virt
 
 ## 4. Ce qui est enregistré
 - Enregistrements et projets : dossier « LiFlow » sous Vidéos. Les médias insérés sont copiés dans le projet.
+- Pendant l’enregistrement, LiFlow écrit le fichier aufnahme.mkv. Il est ensuite converti sans perte en aufnahme.mp4 sur l’ordinateur, puis le premier fichier est supprimé ; il faut donc brièvement deux fois plus de place. Si l’enregistrement est interrompu, aufnahme.mkv reste en place et LiFlow le termine à la prochaine ouverture (à partir de la 1.2.1).
 - Réglages : ~/.config/liflow.json. Cache : ~/.cache/liflow.
 - Accès au serveur personnel et aux serveurs multimédias : trousseau GNOME. Les réglages ne contiennent que le nom, l’adresse et le nom d’utilisateur du serveur multimédia.
 - Aperçus du serveur multimédia : ~/.cache/liflow/medienserver, supprimés après un jour ou lors du retrait du serveur. Le projet contient le titre et le nom du serveur, pas son adresse.

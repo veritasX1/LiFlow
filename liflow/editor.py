@@ -3,6 +3,7 @@ import copy
 import errno
 import shutil
 import threading
+import traceback
 from pathlib import Path
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
@@ -33,9 +34,20 @@ WERKZEUGE = (("teilen", tr("Teilen"), "edit-cut-symbolic", "T", tr("Clip an Absp
 
 class Editor(Adw.ApplicationWindow):
     def __init__(self, app, ordner):
+        p = Projekt(ordner)                 # vor dem Fenster: Was sich nicht lesen lässt, hinterlässt keins
         super().__init__(application=app, default_width=1280, default_height=760)
+        try:
+            self.richte_ein(p)
+        except BaseException:               # ein halbes, nie gezeigtes Fenster hielte LiFlow unsichtbar am Leben
+            for teil in ("spieler", "leinwand"):
+                if hasattr(self, teil):
+                    getattr(self, teil).zu()
+            self.destroy()
+            raise
+
+    def richte_ein(self, p):
         self.add_css_class("liflow")
-        self.p = Projekt(ordner)
+        self.p = p
         self.zeiger = Zeiger.fuer(self.p)
         self.auswahl = None                 # ("clip", nr) oder ("effekt", nr)
         self.rauten = []                    # gewählte Keyframes der Auswahl, als Zeiten in ihrer Quelle
@@ -1226,7 +1238,7 @@ class Editor(Adw.ApplicationWindow):
         d.set_close_response("nein")
         zustand = self.kopie = {"ab": False, "fertig": False}
         app = self.get_application()
-        app.hold()                          # auch wenn das Fenster zugeht, wird noch aufgeräumt
+        app.halte()                         # auch wenn das Fenster zugeht, wird noch aufgeräumt
 
         def antwort(*_):
             zustand["ab"] = not zustand["fertig"]
@@ -1234,7 +1246,7 @@ class Editor(Adw.ApplicationWindow):
 
         def ende(fehler):
             zustand["fertig"] = True
-            app.release()
+            app.lass()
             d.force_close()
             if self.geschlossen or isinstance(fehler, ablegen.Abgebrochen):
                 return False
@@ -1395,19 +1407,20 @@ class Editor(Adw.ApplicationWindow):
         a.present(self)
 
     def schliessen(self, *_):
-        self.schnitt_ende(False)
-        self.halt()
+        app = self.get_application()
+        GLib.idle_add(app.editor_zu, self)                  # zuerst: Auch wenn unten etwas scheitert, ist das Fenster zu
         self.geschlossen = True
         if self.kopie:
             self.kopie["ab"] = True
-        self.p.sichern()
-        self.spieler.zu()
-        self.leinwand.zu()
-        self.zeitleiste.bilder.zu()
-        app = self.get_application()
-        if not (app.ziel and app.ziel[0] is self):          # dorthin wird gerade aufgenommen
-            self.p.entferne_unberuehrtes()
-        GLib.idle_add(app.editor_zu, self)
+
+        def raeume():
+            if not (app.ziel and app.ziel[0] is self):      # dorthin wird gerade aufgenommen
+                self.p.entferne_unberuehrtes()
+        for tat in (lambda: self.schnitt_ende(False), self.halt, self.p.sichern, self.spieler.zu, self.leinwand.zu, self.zeitleiste.bilder.zu, raeume):
+            try:
+                tat()
+            except Exception:
+                traceback.print_exc()
         return False
 
 

@@ -33,6 +33,42 @@ def frei(pfad):
     return shutil.disk_usage(pfad).free
 
 
+def kinder(pid="self"):
+    """Alle Prozesse, die dieser gestartet hat, und deren Kinder. Ohne den Aufnahmeprozess: Der merkt selbst, dass LiFlow weg ist, und sichert noch die Aufnahme."""
+    aus = []
+    try:
+        for faden in Path(f"/proc/{pid}/task").iterdir():
+            for k in (faden / "children").read_text().split():
+                if b"liflow.aufnahme" not in Path(f"/proc/{k}/cmdline").read_bytes().split(b"\0"):
+                    aus += [int(k), *kinder(k)]
+    except OSError:
+        pass                                # inzwischen beendet
+    return aus
+
+
+def beende_kinder(frist=2.0):
+    """Beim Ende von LiFlow bleibt kein Hilfsprozess zurück. Erst bitten (ein Export räumt noch auf), dann beenden."""
+    import signal
+    import time
+    alle = kinder()
+
+    def leben(pid):
+        try:
+            return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+    for wie, bis in ((signal.SIGTERM, frist), (signal.SIGKILL, 0.5)):
+        for k in alle:
+            if leben(k):
+                try:
+                    os.kill(k, wie)
+                except OSError:
+                    pass
+        ende = time.monotonic() + bis
+        while any(map(leben, alle)) and time.monotonic() < ende:
+            time.sleep(0.05)
+
+
 def mit_treiber(env=None):
     """Umgebung für Prozesse, die über die Intel-Grafik kodieren."""
     env = dict(env or os.environ)

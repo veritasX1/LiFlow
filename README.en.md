@@ -2,7 +2,7 @@
 
 [Deutsch](README.md) · **English** · [Français](README.fr.md)
 
-Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2.
+Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2.1.
 
 ![Editor with preview and tracks](docs/bilder/schnitt-en.png)
 
@@ -25,7 +25,7 @@ Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2
 - **Your own media server:** search and insert films, episodes, home videos, photos and music from Emby, Jellyfin or Immich (Settings → Media servers). From films and music, LiFlow fetches only the chosen excerpt.
 - **Credits:** closing credits naming the authors; can be switched off in the settings.
 
-Recordings are stored in `LiFlow` inside your videos folder. The interface is available in German, English and French, selectable in the settings.
+Recordings are stored in `LiFlow` inside your videos folder. If a recording ends because of a crash, power failure or full disk, LiFlow restores it the next time you open it. The interface is available in German, English and French, selectable in the settings.
 
 ![Designing a title](docs/bilder/text-en.png)
 

@@ -96,11 +96,14 @@ def ablauf(app):
     yield 500
 
     fremd = yield from nimm(eins)
+    clips = len(eins.p.clips)
     app.prozess.kill()
     yield from bis(lambda: not app.prozess, "Absturz bemerkt")
     yield 2000
-    assert sichtbar() == [True, True] and app.start.is_active() and app.start.stapel.get_visible_child_name() == "start", (sichtbar(), app.start.is_active())
-    print("Aufnahmeprozess abgestürzt: alles wieder da, Startfenster mit Meldung vorn")
+    assert sichtbar() == [True, True] and aktiv() == [True, False] and len(eins.p.clips) > clips and eins.get_visible_dialog(), (sichtbar(), aktiv(), len(eins.p.clips), clips)
+    eins.get_visible_dialog().force_close()
+    yield 500
+    print("Aufnahmeprozess abgestürzt: die Aufnahme ist trotzdem im Projekt, mit Meldung")
     fremd.kill()
 
     echt, aufnahme.starte_prozess = aufnahme.starte_prozess, lambda *_: (_ for _ in ()).throw(OSError(28, "Kein Platz"))
@@ -138,7 +141,7 @@ def ablauf(app):
     yield from bis(lambda: not app.prozess, "Ende")
     yield 2000
     fremd.kill()
-    assert len(eins.p.clips) == 2 and sichtbar() == [True, True] and eins.is_active() and eins.is_maximized(), (len(eins.p.clips), sichtbar(), aktiv())
+    assert len(eins.p.clips) == 3 and sichtbar() == [True, True] and eins.is_active() and eins.is_maximized(), (len(eins.p.clips), sichtbar(), aktiv())
     print("Fensteraufnahme: vorn, aktiv")
 
     # Startfenster im Countdown einer Fensteraufnahme geschlossen
@@ -157,7 +160,7 @@ def ablauf(app):
 def main():
     app = App()
     app.register(None)
-    app.hold()
+    app.halte()
     app.connect("command-line", lambda *_: 0)
     gang, gut = ablauf(app), []
 

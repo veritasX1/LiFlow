@@ -38,6 +38,7 @@ Tastendrücke werden nicht mitgelesen: Virtuelle Tastaturen öffnet LiFlow nicht
 
 ## 4. Was gespeichert wird
 - Aufnahmen und Projekte: Ordner „LiFlow“ unter Videos. Eingefügte Medien werden in das Projekt kopiert.
+- Während der Aufnahme schreibt LiFlow die Datei aufnahme.mkv. Danach entsteht daraus auf dem Rechner verlustfrei aufnahme.mp4, und die erste Datei wird gelöscht; kurz ist also der doppelte Platz nötig. Bricht die Aufnahme ab, bleibt aufnahme.mkv liegen, und LiFlow stellt sie beim nächsten Öffnen fertig (ab 1.2.1).
 - Einstellungen: ~/.config/liflow.json. Zwischenspeicher: ~/.cache/liflow.
 - Zugang zum Heimserver und zu Medienservern: GNOME-Schlüsselbund. In den Einstellungen stehen nur Name, Adresse und Benutzername des Medienservers.
 - Vorschaubilder vom Medienserver: ~/.cache/liflow/medienserver, nach einem Tag oder beim Entfernen des Servers gelöscht. Im Projekt stehen Titel und Name des Servers, nicht dessen Adresse.

@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from liflow import aufnahme  # noqa: E402
+from liflow import aufnahme, rettung  # noqa: E402
 
 ORT = Path(os.environ["TMPDIR"])
 assert "lf." in os.environ["XDG_RUNTIME_DIR"], "nur in der unsichtbaren Sitzung"
@@ -45,6 +45,7 @@ def pausiert():
         p.stdin.flush()
         lies()
     lies()
+    lies()
     p.wait(20)
     dauer = time.monotonic() - ab
     zeiten = [float(x) for x in subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
@@ -62,7 +63,12 @@ def pausiert():
     if len(marken) != 2 or not 0 < marken[1] - marken[0] < 0.3:
         return False
     print(arten, f"nach {dauer:.1f} s, Film {zeiten[0]:.2f} bis {zeiten[-1]:.2f} s, größte Lücke {luecke:.2f} s, Zeiger bis {max(zeiger, default=0):.2f} s")
-    return arten == ["laeuft", "pause", "weiter", "fertig"] and dauer > 3.6 and zeiten[0] < 0.6 and 3.3 < zeiten[-1] < 4.4 and luecke < 0.7 and max(zeiger, default=0) < 4.6
+    return arten == ["laeuft", "pause", "weiter", "sichert", "fertig"] and dauer > 3.6 and zeiten[0] < 0.6 and 3.3 < zeiten[-1] < 4.4 and luecke < 0.7 and max(zeiger, default=0) < 4.6
+
+
+def filmlaenge(ordner, spur="v:0"):
+    e = subprocess.run(["ffprobe", "-v", "error", "-select_streams", spur, "-show_entries", "packet=pts_time", "-of", "csv=p=0", ordner / "aufnahme.mp4"], capture_output=True, text=True)
+    return max((float(z.strip(",")) for z in e.stdout.split()), default=0.0) if e.returncode == 0 else 0.0
 
 
 def pruefe(name, wegfall):
@@ -76,7 +82,7 @@ def pruefe(name, wegfall):
     while lebt(pid) and time.monotonic() - ab < 14:
         time.sleep(0.1)
     uebrig, dauer = lebt(pid), time.monotonic() - ab
-    da = (ORT / name / "aufnahme.json").exists()
+    da = (ORT / name / "aufnahme.json").exists() and not rettung.noetig(ORT / name) and filmlaenge(ORT / name) > 0.8
     if uebrig:
         os.kill(pid, signal.SIGKILL)
     a.kill()

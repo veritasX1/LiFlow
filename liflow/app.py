@@ -5,6 +5,7 @@ import shutil
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 os.environ.setdefault("GSK_RENDERER", "gl")       # Vulkan schafft auf schwacher Intel-Grafik nur 38 statt 59 Bilder/s
@@ -17,7 +18,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk  # noqa: E402
 
 from . import VERSION
 from .i18n import tr
-from . import ablegen, aufnahme, einstellungen, umgebung  # noqa: E402
+from . import ablegen, aufnahme, einstellungen, rettung, umgebung  # noqa: E402
 from .bereich import Bereich  # noqa: E402
 from .editor import Editor, in_papierkorb  # noqa: E402
 from .projekt import Projekt  # noqa: E402
@@ -25,6 +26,13 @@ from .medienfenster import Einstellungen, frage_quellenhinweis  # noqa: E402
 
 ID = "io.github.veritasx1.LiFlow"
 KUERZEL, PAUSE, MARKE = ((f"⇧⌘{n}" if (Path.home() / ".config/toshy").exists() else tr("Umschalt+Strg+{n}", n=n)) for n in (6, 7, 8))
+
+
+def verstecke(fenster):
+    """Unsichtbar machen und die Wayland-Fläche abgeben. Sonst nimmt GTK beim Wiederzeigen dieselbe, und liegt darauf noch ein Bild,
+    trennt GNOME die Verbindung (Protokollfehler 71): LiFlow wäre nach einer Aufnahme weg."""
+    fenster.set_visible(False)
+    fenster.unrealize()
 
 
 class Start(Adw.ApplicationWindow):
@@ -106,6 +114,8 @@ class Start(Adw.ApplicationWindow):
         for o in ordner:
             mb = sum(d.stat().st_size for d in o.rglob("*")) / 1e6
             text = time.strftime(tr("%d.%m.%Y, %H:%M"), time.localtime(ablegen.bearbeitet(o))) + f" · {mb:.0f} MB"
+            if rettung.offene(o):
+                text = tr("Unterbrochen, beim Öffnen wiederhergestellt") + " · " + text
             if o.parent != umgebung.ablage():
                 text += " · " + GLib.markup_escape_text(str(o.parent).replace(str(Path.home()), "~", 1))
             z = Adw.ActionRow(title=GLib.markup_escape_text(o.name.removesuffix(".liflow")), subtitle=text, activatable=True)
@@ -159,7 +169,7 @@ class Start(Adw.ApplicationWindow):
                 bild = Gdk.MemoryTexture.new(b, h, Gdk.MemoryFormat.B8G8R8X8, GLib.Bytes.new(daten), zeile)
                 app.wahl = Bereich(app, monitor, bild, lambda r: GLib.timeout_add(350, app.nimm_auf, r), app.zeige_start)
                 app.wahl.present()
-                GLib.timeout_add(400, lambda: self.set_visible(False) or self.set_opacity(1))
+                GLib.timeout_add(400, lambda: verstecke(self) or self.set_opacity(1))
             GLib.timeout_add(350, lambda: aufnahme.standbild((g.x, g.y, g.width, g.height), zeige) and False)
 
     def countdown(self, dann):
@@ -175,7 +185,7 @@ class Start(Adw.ApplicationWindow):
             if self.rest:
                 self.zahl.set_label(str(self.rest))
                 return True
-            self.set_visible(False)
+            verstecke(self)
             GLib.timeout_add(350, dann)      # Ausblenden abwarten
             return False
         GLib.timeout_add(800, weiter)
@@ -189,12 +199,33 @@ class Start(Adw.ApplicationWindow):
 class App(Adw.Application):
     def __init__(self):
         super().__init__(application_id=ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
-        self.prozess = self.start = self.mikrofon = self.offen = self.ziel = None
+        self.prozess = self.start = self.mikrofon = self.offen = self.ziel = self.ordner = None
+        self.arbeit = 0                     # Aufnahme, Kopie, Wiederherstellung: Solange endet LiFlow auch ohne Fenster nicht
         self.pausiert = self.verworfen = False
         self.editoren = []
 
+    # ---- Ende: nichts läuft unsichtbar weiter ----
+    def halte(self):
+        self.arbeit += 1
+        self.hold()
+
+    def lass(self):
+        self.arbeit -= 1
+        self.release()
+        GLib.timeout_add(2000, self.ende_ohne_fenster)
+
+    def ende_ohne_fenster(self, wieder=False):
+        """Fangnetz: kein sichtbares Fenster und nichts zu tun, dann ist Schluss, auch wenn irgendwo ein verstecktes Fenster übrig blieb."""
+        if not self.arbeit and not self.prozess and not any(w.get_visible() for w in self.get_windows()):
+            if wieder:
+                self.quit()
+            else:                           # vor einer Aufnahme ist kurz kein Fenster zu sehen: noch einmal nachsehen
+                GLib.timeout_add(1500, self.ende_ohne_fenster, True)
+        return False
+
     def do_startup(self):
         Adw.Application.do_startup(self)
+        self.connect("window-removed", lambda *_: GLib.timeout_add(2000, self.ende_ohne_fenster) and None)
         Gst.init(None)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(str(umgebung.HIER / "symbole"))
@@ -301,29 +332,46 @@ class App(Adw.Application):
             self.mikrofon = None
 
     def nimm_auf(self, bereich=None, fenster=False):
+        self.halte()
+        self.ziel, self.verworfen, self.ordner = None, False, None
+        try:
+            self.beginne_aufnahme(bereich, fenster)
+        except Exception as fehler:         # auch jetzt kommen die Schnittfenster wieder
+            if not isinstance(fehler, OSError):
+                traceback.print_exc()
+            return self.fertig({"art": "fehler", "fehler": getattr(fehler, "strerror", None) or str(fehler)})
+        self.pausiert = False
+        threading.Thread(target=self.hoere, args=(self.prozess,), daemon=True).start()
+        return False
+
+    def beginne_aufnahme(self, bereich, fenster):
         for e in self.editoren:
             e.halt()
             if not fenster:                 # nicht verkleinern: Ein verkleinertes Fenster holt GNOME ohne Klick des Benutzers nicht zurück
-                e.set_visible(False)
-        self.ziel, self.verworfen = None, False
+                verstecke(e)
         if self.offen in self.editoren and self.start and self.start.einfuegen.get_active():
             self.ziel = self.offen, self.offen.spieler.t
         self.ordner = self.freier_ordner(tr("Aufnahme %d.%m.%Y %H.%M"))
         if self.ziel:
             self.ordner = self.ziel[0].p.neuer_aufnahmeordner()
+            try:
+                self.ordner.mkdir(parents=True)
+                (self.ordner / rettung.WARTET).touch()
+            except OSError:
+                pass                        # derselbe Fehler kommt gleich beim Start noch einmal und wird dort gemeldet
         kam, w = aufnahme.kameras(), einstellungen.WERTE
-        self.hold()
-        try:
-            self.prozess = aufnahme.starte_prozess(self.ordner, w["ton"], w["mikrofon"],
-                                                   kam[0][0] if kam and w["kamera"] else None, bereich, fenster, w["hoechstens"] * 60)
-        except OSError as fehler:
-            return self.fertig({"art": "fehler", "fehler": fehler.strerror})
-        self.pausiert = False
-        threading.Thread(target=self.hoere, args=(self.prozess,), daemon=True).start()
-        return False
+        self.prozess = aufnahme.starte_prozess(self.ordner, w["ton"], w["mikrofon"],
+                                               kam[0][0] if kam and w["kamera"] else None, bereich, fenster, w["hoechstens"] * 60)
 
     def hoere(self, prozess):
         letzte = {"art": "fehler", "fehler": tr("Der Aufnahmeprozess wurde unerwartet beendet.")}
+        try:
+            letzte = self.lies_meldungen(prozess, letzte)
+            prozess.wait()
+        finally:                            # was auch geschieht: Das Ende kommt an
+            GLib.idle_add(self.fertig, letzte)
+
+    def lies_meldungen(self, prozess, letzte):
         for zeile in prozess.stdout:
             try:
                 m = json.loads(zeile)
@@ -333,12 +381,20 @@ class App(Adw.Application):
                 GLib.idle_add(self.mikrofon_aus)
             elif m["art"] == "gewaehlt":
                 GLib.idle_add(self.gewaehlt)
+            elif m["art"] == "sichert":
+                GLib.timeout_add(1500, self.zeige_sichern, prozess)
             elif m["art"] in ("pause", "weiter"):
                 GLib.idle_add(self.zeige_pause, m["art"] == "pause")
             else:
                 letzte = m
-        prozess.wait()
-        GLib.idle_add(self.fertig, letzte)
+        return letzte
+
+    def zeige_sichern(self, prozess):
+        """Lange Aufnahmen brauchen einen Moment, bis die fertige Datei geschrieben ist."""
+        if self.prozess is prozess:
+            self.zeige_start()
+            self.start.melde(tr("Die Aufnahme wird gesichert …"))
+        return False
 
     def gewaehlt(self):
         if self.start:
@@ -400,7 +456,7 @@ class App(Adw.Application):
         if w not in eigene or self.prozess:
             return False
         if not w.is_active() and (not war or any(x.is_active() for x in eigene)):
-            w.set_visible(False)
+            verstecke(w)
             w.present()
         if noch > 1:
             GLib.timeout_add(600, self.nach_vorn, w, noch - 1, war or w.is_active())
@@ -417,6 +473,63 @@ class App(Adw.Application):
                 self.schreibe("stopp")
 
     def fertig(self, m):
+        """Aufnahmeprozess zu Ende. Ist er abgestürzt oder konnte er nicht fertigstellen, geschieht das hier; erst danach geht es weiter."""
+        try:
+            if m["art"] != "fertig" and self.ordner and rettung.hat_bild(self.ordner):
+                m = {"art": "fertig", "fehler": m.get("fehler")}
+            if m["art"] == "fertig" and rettung.noetig(self.ordner):
+                self.stelle_her([self.ordner], lambda _fehler: self.nach_aufnahme(m))
+                return False
+        except Exception:
+            traceback.print_exc()
+        return self.nach_aufnahme(m)
+
+    def nach_aufnahme(self, m):
+        """Gegenstück zu halte() in nimm_auf: genau einmal je Aufnahme, wie es auch ausgeht."""
+        try:
+            self.weiter_nach_aufnahme(m)
+        except Exception as fehler:
+            traceback.print_exc()
+            self.prozess = None
+            self.zeige_editoren()
+            self.zeige_start()
+            self.start.melde(str(fehler) or type(fehler).__name__)
+        finally:
+            self.lass()
+        return False
+
+    def stelle_her(self, liste, dann):
+        """Liegen gebliebene Aufnahmen im Hintergrund fertigstellen, dann(Fehlertext oder None)."""
+        stand = {"fertig": False}
+
+        def zeige():
+            if not stand["fertig"]:
+                if not self.start:
+                    self.zeige_start()
+                self.start.melde(tr("Die Aufnahme wird wiederhergestellt …"))
+            return False
+
+        def ende(fehler):
+            stand["fertig"] = True
+            try:
+                dann(fehler)
+            finally:
+                self.lass()
+            return False
+
+        def arbeite():
+            fehler = None
+            for o in liste:
+                try:
+                    rettung.fertigstellen(o)
+                except Exception as e:                      # was es auch ist: Die Aufnahme liegt noch da, und das sagt die Meldung
+                    fehler = str(e)
+            GLib.idle_add(ende, fehler)
+        self.halte()
+        GLib.timeout_add(500, zeige)
+        threading.Thread(target=arbeite, daemon=True).start()
+
+    def weiter_nach_aufnahme(self, m):
         self.prozess, self.pausiert = None, False
         self.withdraw_notification("pause")
         self.mikrofon_aus()
@@ -430,10 +543,10 @@ class App(Adw.Application):
                 e = ziel[0]
                 e.weitere_aufnahme(self.ordner, ziel[1])
             else:                           # das Schnittfenster ist inzwischen zu: die Aufnahme liegt trotzdem in ihrem Projekt
-                e = self.oeffne(ziel[0].p.ordner if ziel else self.ordner)
+                e = self.oeffne(ziel[0].p.ordner if ziel else self.ordner, versucht=True)
                 if e:
                     GLib.timeout_add(600, self.nach_vorn, e, 2)
-                if ziel and e:
+                if ziel and e and (self.ordner / rettung.WARTET).exists():
                     e.weitere_aufnahme(self.ordner, ziel[1])
             if m["fehler"] and e:
                 e.fehler(tr("Aufnahme vorzeitig beendet"), m["fehler"])
@@ -446,26 +559,41 @@ class App(Adw.Application):
             self.zeige_start()
             GLib.timeout_add(600, self.nach_vorn, self.start, 2)
             self.start.melde(tr("Aufnahme nicht möglich: {value}", value=m['fehler']))
-            if self.ordner.exists() and not (self.ordner / "aufnahme.json").exists():
+            if self.ordner and self.ordner.exists() and not rettung.hat_bild(self.ordner):
                 in_papierkorb(self.ordner)
-        self.release()
-        return False
 
     # ---- Fenster ----
     def editor_fuer(self, ordner):
         return next((e for e in self.editoren if e.p.ordner == Path(ordner)), None)
 
-    def oeffne(self, ordner, fragen=True):
+    def oeffne(self, ordner, fragen=True, versucht=False):
+        """versucht: Liegen gebliebene Aufnahmen darin sind schon fertiggestellt (True), oder warum es nicht ging."""
         e = self.editor_fuer(ordner)
+        if not e and not versucht and (offen := rettung.offene(ordner)):
+            def dann(fehler):
+                if (e := self.oeffne(ordner, fragen, fehler or True)) and not fehler:
+                    e.fehler(tr("Aufnahme wiederhergestellt"), tr("Sie war nicht richtig beendet worden. Bitte sieh kurz nach, ob alles da ist."))
+            self.stelle_her(offen, dann)
+            return None
         if not e:
             try:
                 e = Editor(self, ordner)
             except Exception as fehler:
                 self.zeige_start()
-                self.start.melde(tr("Das Projekt lässt sich nicht öffnen: {fehler}", fehler=fehler))
+                if rettung.film(ordner).exists():           # nie so klingen, als wäre die Aufnahme weg
+                    a = Adw.AlertDialog(heading=tr("Das Projekt lässt sich nicht öffnen"),
+                                        body=tr("Deine Aufnahme ist noch da, LiFlow löscht sie nicht:\n{ort}\n\nGrund: {fehler}", ort=rettung.film(ordner), fehler=versucht if isinstance(versucht, str) else fehler))
+                    a.add_response("ok", "OK")
+                    a.present(self.start)
+                    self.frage = a
+                else:
+                    self.start.melde(tr("Das Projekt lässt sich nicht öffnen: {fehler}", fehler=fehler))
                 return None
             self.editoren.append(e)
             ablegen.merke(e.p.ordner)
+            if not self.prozess:
+                for o in (o for o in e.p.verwaiste() if not (versucht and o == self.ordner)):      # LiFlow endete, bevor diese Aufnahme in den Film kam
+                    e.weitere_aufnahme(o, e.p.laenge)
         if self.start:
             self.start.close()
             self.start = None
@@ -486,6 +614,15 @@ def main():
         return 0
     GLib.set_prgname(ID)
     GLib.set_application_name("LiFlow")
-    return App().run(sys.argv)
+    ergebnis = 1
+    try:
+        ergebnis = App().run(sys.argv)
+    except BaseException:
+        traceback.print_exc()
+    finally:                                # nicht auf hängende Downloads warten, und kein ffmpeg bleibt zurück
+        umgebung.beende_kinder()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(ergebnis)
 
 

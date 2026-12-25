@@ -4,7 +4,9 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
@@ -1077,7 +1079,7 @@ class Spuren(unittest.TestCase):
         from liflow import aufnahme as A
         datei = hilfe.ORT / "pause.mp4"
         a = A.Aufnahme.__new__(A.Aufnahme)
-        a.pausen, a.laeuft = [], True
+        a.pausen, a.laeuft, a.merke = [], True, lambda: None
         a.pipeline = Gst.parse_launch(
             "videotestsrc is-live=true name=bildschirm ! video/x-raw,width=320,height=240,framerate=30/1 ! openh264enc ! h264parse ! queue ! mux.video_0 "
             "audiotestsrc is-live=true samplesperbuffer=480 freq=500 volume=0.5 ! audioconvert ! "
@@ -1129,15 +1131,201 @@ class Spuren(unittest.TestCase):
             self.assertEqual(m and m.type, Gst.MessageType.EOS, kette)
 
     def test_zeiten_ohne_pausen(self):
+        from liflow import rettung
+        neu = lambda name, text: rettung.ohne_pausen(name, text.splitlines(), [[1_000_000_000, 3_000_000_000], [5_000_000_000, None]], 500)
+        self.assertEqual(neu("zeiger.txt", "P 500 1 1\nP 1000700 2 2\nB 2000500 1 2 3 4 5 6\nP 3500500 3 3\nP 6000500 4 4\n"),
+                         ["P 500 1 1", "P 1000500 2 2", "B 1000500 1 2 3 4 5 6", "P 1500500 3 3", "P 3000500 4 4"])
+        self.assertEqual(neu("klicks.txt", "900500 1 ab\n2000500 1 ab\n4000500 1 ab\n"), ["900500 1 ab", "2000500 1 ab"])
+
+    # ---- Keine Aufnahme geht verloren ----
+    ABBRUCH = """
+import gi, os, sys, time
+gi.require_version("Gst", "1.0")
+from gi.repository import Gst
+Gst.init(None)
+p = Gst.parse_launch(sys.argv[1])
+p.set_state(Gst.State.PLAYING)
+time.sleep(float(sys.argv[2]))
+os.kill(os.getpid(), 9)
+"""
+
+    def abgebrochen(self, ordner, sekunden=8):
+        """Zwei gleiche Aufnahmen mit stillem Computerton und hörbarem Mikrofon, mitten darin getötet: alt.mp4 wie in LiFlow 1.2 und aufnahme.mkv wie jetzt."""
+        import subprocess
+        import sys
         from liflow import aufnahme as A
         a = A.Aufnahme.__new__(A.Aufnahme)
-        a.ordner, a.pausen = hilfe.ORT / "zeiten", [[1_000_000_000, 3_000_000_000], [5_000_000_000, None]]
-        a.ordner.mkdir()
-        (a.ordner / "zeiger.txt").write_text("P 500 1 1\nP 1000700 2 2\nB 2000500 1 2 3 4 5 6\nP 3500500 3 3\nP 6000500 4 4\n")
-        (a.ordner / "klicks.txt").write_text("900500 1 ab\n2000500 1 ab\n4000500 1 ab\n")
-        a.ohne_pausen(500)
-        self.assertEqual((a.ordner / "zeiger.txt").read_text(), "P 500 1 1\nP 1000500 2 2\nB 1000500 1 2 3 4 5 6\nP 1500500 3 3\nP 3000500 4 4\n")
-        self.assertEqual((a.ordner / "klicks.txt").read_text(), "900500 1 ab\n2000500 1 ab\n")
+        a.fd, a.kamera, a.ton, a.mikrofon, a.ordner = None, None, True, True, ordner
+        ordner.mkdir(parents=True, exist_ok=True)
+        ende = a.beschreibung(1, False).split("  ")[-1].replace("name=mux", "name=k")
+        self.assertIn("matroskamux", ende)
+        teile = ["videotestsrc is-live=true pattern=ball ! video/x-raw,width=320,height=240,framerate=60/1 ! openh264enc gop-size=30 ! h264parse ! tee name=v"]
+        for n, wie in enumerate(("wave=silence", "freq=500")):
+            teile.append(f"audiotestsrc is-live=true {wie} ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! avenc_aac bitrate=256000 ! aacparse ! tee name=a{n}")
+        for z in "mk":
+            teile += [f"v. ! queue ! {z}.video_0", *(f"a{n}. ! queue ! {z}.audio_{n}" for n in (0, 1))]
+        teile += [f"mp4mux name=m fragment-duration=1000 fragment-mode=first-moov-then-finalise ! filesink location=\"{ordner}/alt.mp4\"", ende]
+        subprocess.run([sys.executable, "-c", self.ABBRUCH, "  ".join(teile), str(sekunden)], stderr=subprocess.DEVNULL)
+
+    @staticmethod
+    def pakete(datei, spur):
+        import subprocess
+        aus = subprocess.run(["ffprobe", "-v", "error", "-select_streams", spur, "-show_entries", "packet=pts_time,data_hash", "-show_data_hash", "md5", "-of", "csv=p=0", str(datei)],
+                             capture_output=True, text=True)
+        return aus.returncode, [(float(z.split(",")[0]), z.split(",")[1]) for z in aus.stdout.split()]
+
+    def test_abbruch(self):
+        """Mitten in der Aufnahme getötet, der Computerton still: Es bleibt fast alles da, bildgenau; auch die MP4 aus LiFlow 1.2 lässt sich retten."""
+        import json
+        import shutil
+        from liflow import ablegen, rettung
+        from liflow.projekt import Projekt
+        o = hilfe.ORT / "Abbruch.liflow"
+        self.abgebrochen(o)
+        alt, roh = o / "alt.mp4", o / "aufnahme.mkv"
+        self.assertNotEqual(self.pakete(alt, "v:0")[0], 0)              # genau der Fehler, um den es geht
+        self.assertFalse(rettung.heil(alt))
+        zeiger, info = "P 1000000 5 5\nP 3000000 9 9\n", {"basis": 1000000, "breite": 0, "hoehe": 0, "kamera": False, "ton": True, "mikrofon": True, "beginn": 0,
+                                                         "offen": {"fenster": False, "pausen": [[1_000_000_000, 1_500_000_000]]}}
+        (o / "zeiger.txt").write_text(zeiger)
+        (o / "aufnahme.json").write_text(json.dumps(info))
+        vorher = {s: self.pakete(roh, s)[1] for s in ("v:0", "a:0", "a:1")}
+        self.assertGreater(vorher["v:0"][-1][0], 6.5)
+        self.assertTrue(rettung.noetig(o) and ablegen.ist_projekt(o) and rettung.offene(o) == [o])
+
+        # abgeschnitten an vielen Stellen, wie nach einem Stromausfall: jedes Mal ein lesbarer Film
+        ganz = roh.read_bytes()
+        for teil in (0.3, 0.5001, 0.77, 0.9):
+            t = hilfe.ORT / f"Teil {teil}.liflow"
+            t.mkdir()
+            (t / "aufnahme.mkv").write_bytes(ganz[:int(len(ganz) * teil)])
+            shutil.copy(o / "aufnahme.json", t)
+            rettung.fertigstellen(t)
+            self.assertGreater(Projekt(t).laenge, teil * 7 - 0.8, teil)
+
+        # der erste Versuch bricht mittendrin ab, der zweite beginnt von vorn; der Zeiger wird nicht zweimal umgerechnet
+        echt, zahl = rettung.schreibe, []
+
+        def bricht(datei, text):
+            zahl.append(datei)
+            if datei.name == "aufnahme.json":
+                raise OSError(28, "voll")
+            echt(datei, text)
+        with mock.patch.object(rettung, "schreibe", bricht), self.assertRaises(OSError):
+            rettung.fertigstellen(o)
+        self.assertTrue(roh.exists() and rettung.noetig(o))
+        rettung.fertigstellen(o)
+        self.assertEqual((o / "zeiger.txt").read_text(), "P 1000000 5 5\nP 2500000 9 9\n")
+        self.assertEqual(sorted(d.name for d in o.iterdir()), ["alt.mp4", "aufnahme.json", "aufnahme.mp4", "zeiger.txt"])
+        self.assertFalse(rettung.noetig(o))
+        for s, soll in vorher.items():
+            ist = self.pakete(o / "aufnahme.mp4", s)[1]
+            self.assertEqual([p[1] for p in ist], [p[1] for p in soll], s)
+            self.assertLess(max(abs(a[0] - b[0]) for a, b in zip(ist, soll)), 0.0011, s)
+        p = Projekt(o)
+        self.assertEqual((p.info["breite"], "offen" in p.info), (320, False))
+
+        # die abgebrochene MP4 aus LiFlow 1.2, einmal mit und einmal ohne aufnahme.json
+        for mit in (True, False):
+            a = hilfe.ORT / f"Alt {mit}.liflow"
+            a.mkdir()
+            shutil.copy(alt, a / "aufnahme.mp4")
+            (a / "zeiger.txt").write_text(zeiger)
+            if mit:
+                shutil.copy(o / "aufnahme.json", a)
+            self.assertTrue(rettung.noetig(a) and ablegen.ist_projekt(a))
+            rettung.fertigstellen(a)
+            self.assertFalse(rettung.noetig(a))
+            for s, soll in vorher.items():
+                ist = self.pakete(a / "aufnahme.mp4", s)[1]
+                self.assertEqual([p[1] for p in ist], [p[1] for p in soll][:len(ist)], s)
+                self.assertGreater(ist[-1][0], 5.4)
+                self.assertLess(max(abs(x[0] - y[0]) for x, y in zip(ist, soll)), 0.002, s)
+            q = Projekt(a)
+            self.assertEqual((q.info["ton"], q.info["mikrofon"], q.info["breite"]), (True, True, 320))
+            if not mit:
+                self.assertAlmostEqual(q.info["basis"], 1000000, delta=20000)
+
+    def test_ohne_platz(self):
+        """Kein Platz zum Umwandeln: Das Projekt öffnet sich mit der aufgenommenen Datei, und beim nächsten Mal mit Platz entsteht die MP4."""
+        import json
+        from liflow import rettung, umgebung
+        from liflow.projekt import Projekt
+        o = hilfe.ORT / "Voll.liflow"
+        self.abgebrochen(o, 2.5)
+        (o / "aufnahme.json").write_text(json.dumps({"basis": 0, "breite": 0, "hoehe": 0, "kamera": False, "ton": True, "mikrofon": True, "beginn": 0, "offen": {"fenster": False, "pausen": []}}))
+        with mock.patch.object(umgebung, "frei", return_value=1000):
+            rettung.fertigstellen(o)
+            self.assertFalse(rettung.noetig(o))
+            p = Projekt(o)
+            self.assertEqual(p.film.name, "aufnahme.mkv")
+            self.assertGreater(p.laenge, 1.5)
+        self.assertTrue(rettung.noetig(o))
+        rettung.fertigstellen(o)
+        self.assertEqual((rettung.film(o).name, (o / "aufnahme.mkv").exists()), ("aufnahme.mp4", False))
+        # ein Film, bei dem ein Stück fehlt, ersetzt nie die Aufnahme
+        (o / "aufnahme.mp4").rename(o / "aufnahme.mkv")
+        with mock.patch.object(rettung, "_ffprobe", return_value={"streams": [{"nb_frames": "3"}]}):
+            self.assertFalse(rettung._wandle(o / "aufnahme.mkv", o / "x.mp4"))
+
+    def test_fenster_zuschnitt(self):
+        """Fensteraufnahme: ohne Neukodieren auf das Fenster zugeschnitten, der Zeiger zählt ab der neuen Ecke; auch nach einem Absturz mit Pause."""
+        import json
+        import subprocess
+        from liflow import rettung
+        o = hilfe.ORT / "Fenster.liflow"
+        o.mkdir()
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=640x480:r=30:d=3", "-f", "lavfi", "-i", "sine=d=5", "-vf", "drawbox=10:12:300:200:white:fill,drawbox=10:12:40:40:red:fill",
+                        "-pix_fmt", "yuv420p", "-bf", "0", "-c:a", "aac", o / "aufnahme.mkv"], check=True)
+        (o / "zeiger.txt").write_text("G 1000500 0 0 320 224\nP 1000500 30 40\nP 3500000 50 60\n")
+        (o / "aufnahme.json").write_text(json.dumps({"basis": 1000000, "breite": 0, "hoehe": 0, "kamera": False, "ton": True, "mikrofon": False, "beginn": 0,
+                                                     "offen": {"fenster": True, "pausen": [[1_000_000_000, 2_000_000_000]]}}))
+        rettung.fertigstellen(o)
+        info = json.loads((o / "aufnahme.json").read_text())
+        self.assertEqual((info["breite"], info["hoehe"]), (300, 200))
+        self.assertEqual((o / "zeiger.txt").read_text().splitlines(), ["G 1000500 0 0 320 224", "P 1000500 20 28", "P 2500000 40 48"])
+        s = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height,duration", "-of", "json", o / "aufnahme.mp4"], capture_output=True, text=True).stdout)["streams"]
+        self.assertEqual((s[0]["width"], s[0]["height"]), (300, 200))
+        self.assertAlmostEqual(float(s[0]["duration"]), 5, delta=0.1)       # das letzte Bild steht bis zum Ende des Tons
+        ecke = subprocess.run(["ffmpeg", "-v", "error", "-i", o / "aufnahme.mp4", "-frames:v", "1", "-vf", "crop=2:2:0:0,format=rgb24", "-f", "rawvideo", "-"], capture_output=True).stdout
+        self.assertTrue(ecke[0] > 200 and ecke[1] < 60, ecke[:3])
+
+    def test_beende_kinder(self):
+        """Beim Ende von LiFlow bleibt kein Hilfsprozess zurück; nur der Aufnahmeprozess darf noch sichern."""
+        import subprocess
+        import sys
+        from liflow import umgebung
+        warte = [sys.executable, "-c", "import time; time.sleep(60)"]
+        helfer, rekorder = subprocess.Popen(warte), subprocess.Popen([*warte, "-m", "liflow.aufnahme"])
+        try:
+            time.sleep(0.3)
+            self.assertIn(helfer.pid, umgebung.kinder())
+            self.assertNotIn(rekorder.pid, umgebung.kinder())
+            umgebung.beende_kinder(1)
+            self.assertIsNotNone(helfer.poll())
+            self.assertIsNone(rekorder.poll())
+        finally:
+            for p in (helfer, rekorder):
+                p.kill()
+                p.wait()
+
+    def test_laeuft_noch(self):
+        """Was gerade aufgenommen wird, steht nicht in der Liste und wird nicht angefasst."""
+        from liflow import ablegen, rettung
+        o = hilfe.ORT / "Jetzt.liflow"
+        o.mkdir()
+        (o / "aufnahme.json").write_text('{"offen": {}}')
+        (o / "aufnahme.mkv").write_bytes(b"x" * 100)
+        with rettung.sperre(o):
+            self.assertIsNone(rettung.sperre(o))
+            self.assertFalse(rettung.noetig(o) or ablegen.ist_projekt(o))
+            with self.assertRaises(OSError):
+                rettung.fertigstellen(o)
+        self.assertTrue(rettung.noetig(o) and ablegen.ist_projekt(o))
+        self.assertFalse(rettung.hat_bild(o))
+        with self.assertRaises(rettung.Verloren):
+            rettung.fertigstellen(o)
+        self.assertTrue((o / "aufnahme.mkv").exists())
 
     def test_weitere_aufnahme(self):
         """Andere Größe, ohne Computerton: Bild, Zeiger, Ton und Zoom kommen aus der richtigen Aufnahme; Vorhandenes bleibt, wie es war."""

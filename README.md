@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.en.md) · [Français](README.fr.md)
 
-Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.2.
+Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.2.1.
 
 ![Schnittfenster mit Vorschau und Spuren](docs/bilder/schnitt-de.png)
 
@@ -25,7 +25,7 @@ Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland)
 - **Eigener Medienserver:** Filme, Folgen, Heimvideos, Fotos und Musik von Emby, Jellyfin oder Immich durchsuchen und einsetzen (Einstellungen → Medienserver). Aus Filmen und Musik holt LiFlow nur den gewählten Ausschnitt.
 - **Quellenhinweis:** Abspann mit den Urhebern; abschaltbar in den Einstellungen.
 
-Aufnahmen liegen in `~/Videos/LiFlow`. Oberfläche auf Deutsch, Englisch und Französisch, wählbar in den Einstellungen.
+Aufnahmen liegen in `~/Videos/LiFlow`. Endet eine Aufnahme durch Absturz, Stromausfall oder vollen Speicher, stellt LiFlow sie beim nächsten Öffnen wieder her. Oberfläche auf Deutsch, Englisch und Französisch, wählbar in den Einstellungen.
 
 ![Titel gestalten](docs/bilder/text-de.png)
 

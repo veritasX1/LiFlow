@@ -38,6 +38,7 @@ Keystrokes are not read: LiFlow does not open virtual keyboards, and for all oth
 
 ## 4. What is stored
 - Recordings and projects: folder “LiFlow” under Videos. Inserted media are copied into the project.
+- While recording, LiFlow writes the file aufnahme.mkv. Afterwards it is turned into aufnahme.mp4 on the computer without loss, and the first file is deleted; for a short time this needs twice the space. If the recording is interrupted, aufnahme.mkv remains and LiFlow completes it the next time it is opened (from 1.2.1).
 - Settings: ~/.config/liflow.json. Cache: ~/.cache/liflow.
 - Access to the home server and to media servers: GNOME keyring. The settings contain only the name, address and user name of the media server.
 - Previews from the media server: ~/.cache/liflow/medienserver, deleted after one day or when the server is removed. The project contains the title and the name of the server, not its address.

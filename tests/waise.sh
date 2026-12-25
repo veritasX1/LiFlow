@@ -1,4 +1,6 @@
 #!/bin/bash
+# Mit PRUEFE=verlust: Bleibt eine Aufnahme erhalten, die hart beendet wird?
+# Mit PRUEFE=ende: Läuft nach dem Schließen aller Fenster nichts unsichtbar weiter?
 # Mit PRUEFE=nachvorn: Kommt nach einer Aufnahme das Schnittfenster wieder nach vorn?
 # Prüft in einer unsichtbaren Sitzung, dass kein Aufnahmeprozess übrig bleibt. Ton nur aus einem stummen Ausgang dieser Sitzung, kein Mikrofon, keine Kamera.
 cd "$(dirname "$0")/.." || exit 1
@@ -15,6 +17,6 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS TMPDIR="$RT" XDG_R
     gnome-shell --headless --wayland-display=lf --virtual-monitor 1400x900@60 >"$TMPDIR/shell.log" 2>&1 & export SHELL_PID=$!
     for i in $(seq 60); do [ -S "$TMPDIR/lf" ] && break; sleep 0.25; done
     sleep 1
-    [ $PRUEFE = waise ] || export WAYLAND_DISPLAY="$TMPDIR/lf" GDK_BACKEND=wayland
+    [ $PRUEFE != nachvorn ] && [ $PRUEFE != ende ] || export WAYLAND_DISPLAY="$TMPDIR/lf" GDK_BACKEND=wayland
     timeout 100 python3 -u tests/$PRUEFE.py 2>&1; R=$?
     kill $Q $W $P $SHELL_PID 2>/dev/null; exit $R'

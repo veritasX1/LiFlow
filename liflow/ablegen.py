@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 
 from .i18n import tr
-from . import einstellungen, umgebung
+from . import einstellungen, rettung, umgebung
 
 # So nennt LiFlow Projekte selbst, in allen Sprachen; wer noch so heißt, wird beim ersten Sichern nach einem Namen gefragt.
 VON_SELBST = re.compile(r"(Aufnahme|Projekt|Recording|Project|Enregistrement|Projet) [\d.-]{10} \d\d\.\d\d( \(\d+\))?")
@@ -18,7 +18,8 @@ class Abgebrochen(Exception):
 
 
 def ist_projekt(ordner):
-    return ordner.name.endswith(".liflow") and (ordner / "aufnahme.json").is_file()
+    """Auch eine Aufnahme, die durch einen Absturz ohne aufnahme.json blieb; aber keine, die gerade läuft."""
+    return ordner.name.endswith(".liflow") and any((ordner / n).is_file() for n in ("aufnahme.json", rettung.ROH, rettung.FILM)) and not rettung.laeuft(ordner)
 
 
 def projekt_zu(pfad):
@@ -28,7 +29,7 @@ def projekt_zu(pfad):
 
 def bearbeitet(ordner):
     """Zeit der letzten Bearbeitung; Öffnen und Schließen allein zählen nicht."""
-    for name in ("projekt.json", "aufnahme.json"):
+    for name in ("projekt.json", "aufnahme.json", rettung.ROH, rettung.FILM):
         try:
             return (ordner / name).stat().st_mtime
         except OSError:

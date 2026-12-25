@@ -5,7 +5,7 @@
 Mit --fenster fragt GNOME selbst, welches Fenster freigegeben wird. Danach kommt die Meldung „gewaehlt“ und die Aufnahme
 beginnt mit der Zeile „los“ auf stdin.
 
-Alles landet in einer Datei aufnahme.mp4 mit gemeinsamer Zeitbasis: video 0 = Bildschirm ohne Zeiger, danach je nach Wahl
+Alles landet in einer Datei aufnahme.mkv (daraus wird am Ende aufnahme.mp4, siehe rettung.py) mit gemeinsamer Zeitbasis: video 0 = Bildschirm ohne Zeiger, danach je nach Wahl
 Kamera, Computerton, Mikrofon. Der Zeiger steht in zeiger.txt, Klicks in klicks.txt. Meldungen als JSON-Zeilen auf stdout.
 Die Zeile „marke“ setzt eine Marke. Die Zeile „pause“ hält an und setzt fort: Was dazwischen kommt, wird verworfen, die Zeiten danach rücken auf. Nach
 --hoechstens Sekunden Aufnahme endet sie von selbst. Beenden: Zeile „stopp“ auf stdin, SIGINT/SIGTERM oder das orange Freigabe-Symbol von GNOME.
@@ -31,7 +31,7 @@ gi.require_version("GstVideo", "1.0")
 from gi.repository import Gio, GLib, Gst, GstVideo  # noqa: E402
 
 from .i18n import tr
-from . import umgebung  # noqa: E402
+from . import rettung, umgebung  # noqa: E402
 
 SC = "org.gnome.Mutter.ScreenCast"
 PORTAL = "org.freedesktop.portal.Desktop"
@@ -234,56 +234,6 @@ class Aufnahme:
         self.stopp()
         return bool(zeile)
 
-    @staticmethod
-    def schatten(film, t, b, h, weit=48):
-        """Breite des schwarzen Rands (unsichtbarer Fensterschatten) links, oben, rechts, unten; im Zweifel 0."""
-        import subprocess
-        for zeit in (max(0, t), 0):
-            grau = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{zeit:.3f}", "-i", film, "-frames:v", "1", "-vf",
-                                   f"crop={b}:{h}:0:0:exact=1,format=gray", "-f", "rawvideo", "-"], capture_output=True,
-                                  env={k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}, stdin=subprocess.DEVNULL).stdout
-            if len(grau) == b * h:
-                break
-        else:
-            return 0, 0, 0, 0
-        zeile = lambda y: max(grau[y * b:(y + 1) * b])
-        spalte = lambda x: max(grau[x::b])
-        rand = [next((i for i in range(min(weit, n // 4)) if hell(ende(i)) > 24), None) for hell, ende, n in (
-            (spalte, lambda i: i, b), (zeile, lambda i: i, h), (spalte, lambda i: b - 1 - i, b), (zeile, lambda i: h - 1 - i, h))]
-        if None in rand or abs(rand[0] - rand[2]) > 2:          # kein klarer Schatten, sondern dunkler Inhalt
-            return 0, 0, 0, 0
-        return tuple(rand)
-
-    def schneide_zu(self):
-        """Der Fensterstrom ist so groß wie der Bildschirm: auf das (größte) Fenster zuschneiden, ohne neu zu kodieren."""
-        import subprocess
-        spurdatei, film, neu = self.ordner / "zeiger.txt", self.ordner / "aufnahme.mp4", self.ordner / "neu.mp4"
-        zeilen = spurdatei.read_text().splitlines()
-        spur = [tuple(map(int, z.split()[1:])) for z in zeilen if z.startswith("G ") and len(z.split()) == 6]
-        if not spur or umgebung.frei(self.ordner) < film.stat().st_size + umgebung.MIN_FREI // 5:
-            return
-        t, x, y, b, h = max(spur, key=lambda s: s[3] * s[4])
-        b, h = min(self.groesse[0], max(s[1] + s[3] for s in spur)), min(self.groesse[1], max(s[2] + s[4] for s in spur))
-        links, oben, rechts, unten = self.schatten(film, (t - self.basis) / 1e6 + 0.3, b, h)
-        links, oben = links & ~1, oben & ~1                     # H.264 schneidet in Zweierschritten
-        b, h = (b - links - rechts) + 1 & ~1, (h - oben - unten) + 1 & ~1
-        gb, gh = (v + 15 & ~15 for v in self.groesse)           # der Rand zählt ab der auf 16 aufgerundeten Größe
-        if (b, h) == self.groesse:
-            return
-        rand = f"h264_metadata=crop_left={links}:crop_top={oben}:crop_right={gb - b - links}:crop_bottom={gh - h - oben}"
-        env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
-        if subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", film, "-map", "0", "-c", "copy", "-copyts", "-bsf:v:0", rand, neu],
-                          env=env, stdin=subprocess.DEVNULL).returncode == 0:
-            neu.replace(film)
-            self.groesse = (b, h)
-            for i, z in enumerate(zeilen):                      # der Zeiger zählt jetzt ab der neuen Ecke
-                w = z.split()
-                if w and w[0] == "P" and len(w) == 4:
-                    zeilen[i] = f"P {w[1]} {int(w[2]) - links} {int(w[3]) - oben}"
-            spurdatei.write_text("\n".join(zeilen) + "\n")
-        else:
-            neu.unlink(missing_ok=True)
-
     def beschreibung(self, knoten, hardware):
         puffer = "queue max-size-time=4000000000 max-size-buffers=0 max-size-bytes=0"
         if hardware:
@@ -308,12 +258,14 @@ class Aufnahme:
                 teile.append(f"pulsesrc device={geraet} client-name=LiFlow {ton}{n}".replace("NR", str(n)).replace(
                     "FILTER", "audiocheblimit mode=high-pass cutoff=80 poles=4 ! " if geraet == "@DEFAULT_SOURCE@" else ""))
                 n += 1
-        teile.append("mp4mux name=mux fragment-duration=1000 fragment-mode=first-moov-then-finalise ! "
-                     f"filesink location=\"{self.ordner}/aufnahme.mp4\"")
+        # Zeiten in ms, nicht feiner: Matroska zählt ab dem Anfang eines Stücks nur bis 32767, und kommt das Bild beim Start verspätet, liegt es Sekunden davor
+        teile.append("matroskamux name=mux writing-app=LiFlow timecodescale=1000000 min-cluster-duration=250000000 ! "
+                     f"filesink location=\"{self.ordner}/{rettung.ROH}\"")
         return "  ".join(teile)
 
     def los(self, knoten, hardware=True):
         self.hardware = hardware
+        self.sperre = getattr(self, "sperre", None) or rettung.sperre(self.ordner)
         try:
             self.pipeline = Gst.parse_launch(self.beschreibung(knoten, hardware))
         except GLib.Error as e:
@@ -331,6 +283,9 @@ class Aufnahme:
             if m.parse_state_changed()[1] == Gst.State.PLAYING:
                 self.laeuft = True
                 self.beginn = time.time()
+                self.merke()
+                GLib.timeout_add(1500, lambda: getattr(self, "fertig", False) or self.merke() and False)      # jetzt steht auch die Größe des Fensters fest
+                threading.Thread(target=self.festhalten, daemon=True).start()
                 Klicks(self.ordner / "klicks.txt").start()
                 GLib.timeout_add_seconds(2, self.platz)
                 GLib.timeout_add(1000, self.schluesselbild)
@@ -349,11 +304,16 @@ class Aufnahme:
                 return self.los(self.knoten, False)
             if self.laeuft and m.src.get_name().startswith("bildschirm"):
                 self.fehler = self.fehler or None       # über das orange Symbol beendet: der Bildstrom ist einfach weg
+            elif self.laeuft and m.src.get_name().startswith("filesink"):
+                self.fehler = tr("Die Aufnahme ließ sich nicht weiter speichern. Alles bis dahin ist gesichert.")
             else:
-                self.fehler = fehler.message
-            if self.laeuft:                 # was da ist, retten
+                self.fehler = self.fehler or fehler.message
+            if self.laeuft and m.src.get_name().startswith("filesink"):
+                self.ende(self.fehler)      # hier wird nichts mehr geschrieben
+            elif self.laeuft:               # was da ist, retten
                 self.stopp()
-                GLib.timeout_add(1500, self.ende, self.fehler)
+                if (ziel := m.src.get_static_pad("src")) and (ziel := ziel.get_peer()):
+                    ziel.send_event(Gst.Event.new_eos())    # von dieser Quelle kommt nichts mehr: die anderen Spuren nicht darauf warten lassen
             else:
                 self.ende(self.fehler)
 
@@ -429,6 +389,7 @@ class Aufnahme:
                 self.pausen[-1][1] = None
             else:
                 self.pausen.pop()
+        self.merke()
         melde("weiter" if weiter else "pause")
 
     def genug(self):
@@ -437,34 +398,6 @@ class Aufnahme:
         if jetzt - sum((bis or jetzt) - ab for ab, bis in self.pausen) >= self.hoechstens * Gst.SECOND:
             self.stopp()
         return not getattr(self, "stoppt", False)
-
-    def ohne_pausen(self, basis):
-        """Zeiger und Klicks auf die Zeit der Aufnahme bringen: Pausen fallen weg, vom Zeiger zählt der Stand an ihrem Ende."""
-        def neu(t):
-            """(Zeit ohne Pausen, war gerade Pause)"""
-            weg = 0
-            for ab, bis in self.pausen:
-                ab, bis = ab // 1000 + basis, bis // 1000 + basis if bis else float("inf")
-                if t < ab:
-                    break
-                if t < bis:
-                    return ab - weg, True
-                weg += bis - ab
-            return t - weg, False
-        for name, stelle in (("zeiger.txt", 1), ("klicks.txt", 0), ("marken.txt", 0)):
-            datei, aus = self.ordner / name, []
-            if not datei.exists():
-                continue
-            for z in datei.read_text().splitlines():
-                w = z.split()
-                try:
-                    t, still = neu(int(w[stelle]))
-                except (IndexError, ValueError):
-                    continue
-                if not (still and name == "klicks.txt"):             # in der Pause geklickt
-                    w[stelle] = str(t)
-                    aus.append(" ".join(w))
-            datei.write_text("".join(z + "\n" for z in aus))
 
     def schluesselbild(self):
         """Jede Sekunde eines verlangen: der Abstand der Encoder zählt Bilder, und bei ruhigem Bildschirm kommen nur zwei je Sekunde."""
@@ -484,10 +417,29 @@ class Aufnahme:
         if self.pipeline and self.laeuft and not getattr(self, "stoppt", False):
             self.stoppt = True
             self.pipeline.send_event(Gst.Event.new_eos())
-            GLib.timeout_add_seconds(8, self.ende, self.fehler)
+            self.stand = -1, time.monotonic(), time.monotonic()         # Größe der Datei, seit wann, Beginn
+            GLib.timeout_add(250, self.warte)
         elif not self.laeuft:
             self.ende(self.fehler or tr("Es kam noch kein Bild an."))
         return False
+
+    def warte(self):
+        """Auf das Ende warten, solange noch geschrieben wird. Kommt es nicht, ist nichts verloren: Was in der Datei steht, bleibt lesbar."""
+        if getattr(self, "fertig", False):
+            return False
+        try:
+            groesse = (self.ordner / rettung.ROH).stat().st_size
+        except OSError:
+            groesse = 0
+        alt, seit, beginn = self.stand
+        jetzt = time.monotonic()
+        if groesse != alt:
+            self.stand = groesse, jetzt, beginn
+        elif jetzt - seit > 4:
+            self.ende(self.fehler)
+        if jetzt - beginn > 30:
+            self.ende(self.fehler)
+        return True
 
     def ende(self, fehler=None):
         if getattr(self, "fertig", False):
@@ -499,13 +451,38 @@ class Aufnahme:
             self.schleife.quit()
         return False
 
+    def merke(self):
+        """aufnahme.json von Anfang an: Endet dieser Prozess wie auch immer, lässt sich die Aufnahme fertigstellen."""
+        caps = self.pipeline.get_by_name("bildschirm").get_static_pad("src").get_current_caps()
+        if caps:
+            self.groesse = (caps.get_structure(0).get_value("width"), caps.get_structure(0).get_value("height"))
+        b, h = getattr(self, "groesse", (0, 0))
+        try:
+            rettung.schreibe(self.ordner / "aufnahme.json", json.dumps({
+                "basis": self.pipeline.get_base_time() // 1000, "breite": b, "hoehe": h, "kamera": bool(self.kamera), "ton": self.ton, "mikrofon": self.mikrofon,
+                "beginn": self.beginn, "offen": {"fenster": bool(self.fenster), "pausen": self.pausen}}))
+        except OSError as e:
+            print(e, file=sys.stderr)
+
+    def festhalten(self):
+        """Alle paar Sekunden wirklich auf die Platte, sonst fehlte nach einem Stromausfall bis zu einer halben Minute."""
+        while not getattr(self, "fertig", False):
+            time.sleep(4)
+            try:
+                fd = os.open(self.ordner / rettung.ROH, os.O_RDONLY)
+            except OSError:
+                continue
+            try:
+                os.fdatasync(fd)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+
     def abschliessen(self, fehler):
-        basis = 0
+        if self.laeuft:
+            self.merke()
         if self.pipeline:
-            basis = self.basis = self.pipeline.get_base_time() // 1000
-            caps = self.pipeline.get_by_name("bildschirm").get_static_pad("src").get_current_caps()
-            if caps:
-                self.groesse = (caps.get_structure(0).get_value("width"), caps.get_structure(0).get_value("height"))
             self.pipeline.set_state(Gst.State.NULL)
         try:
             if self.fenster:
@@ -515,13 +492,11 @@ class Aufnahme:
         except (GLib.Error, AttributeError):
             pass                            # über das Freigabe-Symbol beendet
         if self.laeuft:
-            if self.pausen:
-                self.ohne_pausen(basis)
-            if self.fenster:
-                self.schneide_zu()
-            (self.ordner / "aufnahme.json").write_text(json.dumps({
-                "basis": basis, "breite": self.groesse[0], "hoehe": self.groesse[1], "kamera": bool(self.kamera),
-                "ton": self.ton, "mikrofon": self.mikrofon, "beginn": self.beginn}))
+            melde("sichert")
+            try:
+                rettung.fertigstellen(self.ordner, self.sperre)
+            except (OSError, rettung.Verloren) as e:        # die Aufnahme selbst liegt da; das Schnittfenster versucht es beim Öffnen noch einmal
+                print(e, file=sys.stderr)
         melde("fertig" if self.laeuft else "fehler", fehler=fehler or self.fehler)
 
 

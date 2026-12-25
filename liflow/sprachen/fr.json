@@ -534,5 +534,18 @@
 "{name} braucht einen API-Schlüssel statt Benutzer und Passwort.": "{name} a besoin d’une clé API au lieu d’un utilisateur et d’un mot de passe.",
 "Live-Foto einsetzen": "Insérer la photo animée",
 "Als Video": "En vidéo",
-"Als Foto": "En photo"
+"Als Foto": "En photo",
+"Diese Aufnahme läuft noch.": "Cet enregistrement est encore en cours.",
+"Zum Wiederherstellen ist zu wenig Speicherplatz frei.": "Espace disque insuffisant pour la restauration.",
+"In dieser Aufnahme ist kein Bild.": "Cet enregistrement ne contient aucune image.",
+"Der Film lässt sich nicht lesen.": "Le film est illisible.",
+"Die Aufnahme lässt sich nicht von selbst wiederherstellen.": "L’enregistrement ne peut pas être restauré automatiquement.",
+"Unterbrochen, beim Öffnen wiederhergestellt": "Interrompu, restauré à l’ouverture",
+"Die Aufnahme wird gesichert …": "Enregistrement en cours de sauvegarde…",
+"Die Aufnahme wird wiederhergestellt …": "Restauration de l’enregistrement…",
+"Aufnahme wiederhergestellt": "Enregistrement restauré",
+"Sie war nicht richtig beendet worden. Bitte sieh kurz nach, ob alles da ist.": "Il n’avait pas été terminé correctement. Vérifiez rapidement que tout est là.",
+"Das Projekt lässt sich nicht öffnen": "Impossible d’ouvrir le projet",
+"Deine Aufnahme ist noch da, LiFlow löscht sie nicht:\n{ort}\n\nGrund: {fehler}": "Votre enregistrement est toujours là, LiFlow ne le supprime pas :\n{ort}\n\nMotif : {fehler}",
+"Die Aufnahme ließ sich nicht weiter speichern. Alles bis dahin ist gesichert.": "L’enregistrement n’a pas pu être poursuivi. Tout ce qui précède est sauvegardé."
 }

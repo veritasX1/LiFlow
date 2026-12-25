@@ -1,6 +1,6 @@
 #!/bin/bash
 # Prüft das Schnittfenster in einer eigenen, unsichtbaren GNOME-Sitzung. Nichts erscheint auf dem echten Bildschirm, kein Ton.
-#   tests/fenster.sh [ordner für Bilder]        Mit ABLAUF=neu nur die leer angelegten Projekte, mit ABLAUF=ablage nur Sichern und Öffnen, mit ABLAUF=medien nur das Medienfenster, mit ABLAUF=server nur Emby, mit ABLAUF=immich nur Immich.
+#   tests/fenster.sh [ordner für Bilder]        Mit ABLAUF=neu nur die leer angelegten Projekte, mit ABLAUF=ablage nur Sichern und Öffnen, mit ABLAUF=medien nur das Medienfenster, mit ABLAUF=server nur Emby, mit ABLAUF=immich nur Immich, mit ABLAUF=rettung nur liegen gebliebene Aufnahmen.
 cd "$(dirname "$0")/.." || exit 1
 export BILDER=${1:-$(mktemp -d)}
 RT=$(mktemp -d /tmp/lf.XXXX); chmod 700 "$RT"          # kurz: der Socketpfad darf höchstens 108 Zeichen haben

@@ -2,7 +2,7 @@
 
 [Deutsch](README.md) · [English](README.en.md) · **Français**
 
-Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). Version 1.2.
+Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). Version 1.2.1.
 
 ![Éditeur avec aperçu et pistes](docs/bilder/schnitt-fr.png)
 
@@ -25,7 +25,7 @@ Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). V
 - **Votre serveur multimédia :** rechercher et insérer films, épisodes, vidéos personnelles, photos et musiques depuis Emby, Jellyfin ou Immich (Réglages → Serveurs multimédias). Pour les films et la musique, LiFlow ne récupère que l’extrait choisi.
 - **Générique :** générique de fin citant les auteurs ; désactivable dans les réglages.
 
-Les enregistrements se trouvent dans `LiFlow`, dans votre dossier Vidéos. L’interface existe en allemand, anglais et français, au choix dans les réglages.
+Les enregistrements se trouvent dans `LiFlow`, dans votre dossier Vidéos. Si un enregistrement s’arrête à cause d’un plantage, d’une coupure de courant ou d’un disque plein, LiFlow le restaure à la prochaine ouverture. L’interface existe en allemand, anglais et français, au choix dans les réglages.
 
 ![Mise en forme d’un titre](docs/bilder/text-fr.png)
 

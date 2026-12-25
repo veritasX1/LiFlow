@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from .i18n import tr
-from . import bewegung, einstellungen
+from . import bewegung, einstellungen, rettung
 
 FASSUNG = 2
 MIN_CLIP = 0.1
@@ -97,7 +97,7 @@ class Aufnahme:
     def __init__(self, ordner, nr=0):
         self.ordner, self.nr, self.ab = Path(ordner), nr, nr * WEIT
         self.info = json.loads((self.ordner / "aufnahme.json").read_text())
-        self.b, self.h, self.film = self.info["breite"], self.info["hoehe"], self.ordner / "aufnahme.mp4"
+        self.b, self.h, self.film = self.info["breite"], self.info["hoehe"], rettung.film(self.ordner)
         self._dauer = None
 
     @property
@@ -249,7 +249,7 @@ class Projekt:
 
     @property
     def film(self):
-        return self.ordner / "aufnahme.mp4"
+        return rettung.film(self.ordner)
 
     @property
     def name(self):
@@ -395,7 +395,7 @@ class Projekt:
         self.ordner = Path(ordner)
         for n, a in self.aufnahmen.items():
             a.ordner = self.ordner / "weitere" / str(n) if n else self.ordner
-            a.film = a.ordner / "aufnahme.mp4"
+            a.film = rettung.film(a.ordner)
 
     # ---- Zeitachse ----
     @staticmethod
@@ -951,6 +951,11 @@ class Projekt:
         wo = self.ordner / "weitere"
         return wo / str(max((int(o.name) for o in wo.glob("*") if o.name.isdigit()), default=0) + 1)
 
+    def verwaiste(self):
+        """Fertige weitere Aufnahmen, die nie in den Film kamen, weil LiFlow vorher endete."""
+        wo = sorted((o for o in (self.ordner / "weitere").glob("*") if o.name.isdigit()), key=lambda o: int(o.name))
+        return [o for o in wo if (o / rettung.WARTET).exists() and (o / "aufnahme.json").exists() and rettung.film(o).exists() and not rettung.laeuft(o)]
+
     def aufnahme_einfuegen(self, ordner, t):
         """Eine fertige weitere Aufnahme an der Stelle t einfügen: Was dort läuft, wird geteilt, alles Spätere rückt nach → Filmclip."""
         a = self.aufnahme(int(Path(ordner).name) * WEIT)
@@ -983,6 +988,7 @@ class Projekt:
         for x in a.marken():
             self._marke_roh(t + x)
         self.sichern()
+        (Path(ordner) / rettung.WARTET).unlink(missing_ok=True)
         return vorn
 
     # ---- Standbild, rückwärts, Ton abtrennen ----
@@ -1170,7 +1176,8 @@ def _ffprobe(film, spur, was):
 
 
 def filmdauer(film):
-    return float(_ffprobe(film, "v:0", "duration")[0])
+    dauer = _ffprobe(film, "v:0", "duration")
+    return float(dauer[0]) if dauer and dauer[0] != "N/A" else rettung.laenge(film)
 
 
 def kameramasse(film):
