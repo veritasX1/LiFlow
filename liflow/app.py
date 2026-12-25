@@ -17,7 +17,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk  # noqa: E402
 
 from . import VERSION
 from .i18n import tr
-from . import aufnahme, einstellungen, umgebung  # noqa: E402
+from . import ablegen, aufnahme, einstellungen, umgebung  # noqa: E402
 from .bereich import Bereich  # noqa: E402
 from .editor import Editor, in_papierkorb  # noqa: E402
 from .projekt import Projekt  # noqa: E402
@@ -73,7 +73,12 @@ class Start(Adw.ApplicationWindow):
         neu = Gtk.Button(child=Adw.ButtonContent(icon_name="document-new-symbolic", label=tr("Neues Projekt")), halign=Gtk.Align.CENTER, action_name="app.neu",
                          tooltip_text=tr("Neues Projekt (Strg+N)"))
         neu.add_css_class("pill")
-        for w in (self.knopf, self.quelle, hilfe, quellen, neu):
+        auf = Gtk.Button(child=Adw.ButtonContent(icon_name="document-open-symbolic", label=tr("Öffnen …")), action_name="app.waehlen", tooltip_text=tr("Projekt öffnen (Strg+O)"))
+        auf.add_css_class("pill")
+        projekte = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        projekte.append(neu)
+        projekte.append(auf)
+        for w in (self.knopf, self.quelle, hilfe, quellen, projekte):
             kasten.append(w)
         self.liste = Adw.PreferencesGroup(title=tr("Letzte Projekte"))
         kasten.append(self.liste)
@@ -96,13 +101,13 @@ class Start(Adw.ApplicationWindow):
         for z in self.zeilen:
             self.liste.remove(z)
         self.zeilen = []
-        ordner = [o for o in umgebung.ablage().glob("*.liflow") if (o / "aufnahme.json").exists()]
-        ordner.sort(key=lambda o: json.loads((o / "aufnahme.json").read_text()).get("beginn", 0), reverse=True)
+        ordner = ablegen.letzte()
         self.liste.set_visible(bool(ordner))
         for o in ordner:
-            info = json.loads((o / "aufnahme.json").read_text())
             mb = sum(d.stat().st_size for d in o.rglob("*")) / 1e6
-            text = time.strftime(tr("%d.%m.%Y, %H:%M"), time.localtime(info["beginn"])) + f" · {mb:.0f} MB"
+            text = time.strftime(tr("%d.%m.%Y, %H:%M"), time.localtime(ablegen.bearbeitet(o))) + f" · {mb:.0f} MB"
+            if o.parent != umgebung.ablage():
+                text += " · " + GLib.markup_escape_text(str(o.parent).replace(str(Path.home()), "~", 1))
             z = Adw.ActionRow(title=GLib.markup_escape_text(o.name.removesuffix(".liflow")), subtitle=text, activatable=True)
             weg = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("In den Papierkorb"))
             weg.add_css_class("flat")
@@ -197,11 +202,15 @@ class App(Adw.Application):
         css.load_from_path(str(umgebung.HIER / "style.css"))
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
         Gtk.Window.set_default_icon_name(ID)
-        for name, tat in (("pause", self.pause), ("beenden", self.stopp), ("neu", self.neues_projekt)):      # die ersten beiden: Knöpfe der Pausenmeldung
+        for name, tat in (("pause", self.pause), ("beenden", self.stopp), ("neu", self.neues_projekt), ("waehlen", self.projekt_waehlen)):      # die ersten beiden: Knöpfe der Pausenmeldung
             a = Gio.SimpleAction.new(name, None)
             a.connect("activate", lambda _a, _p, tat=tat: tat())
             self.add_action(a)
+        a = Gio.SimpleAction.new("oeffnen", GLib.VariantType("s"))          # aus „Letzte Projekte“
+        a.connect("activate", lambda _a, pfad: self.oeffne(Path(pfad.get_string())))
+        self.add_action(a)
         self.set_accels_for_action("app.neu", ["<Control>n", "<Super>n"])
+        self.set_accels_for_action("app.waehlen", ["<Control>o", "<Super>o"])
 
     def do_command_line(self, zeile):
         arg = zeile.get_arguments()[1:]
@@ -254,6 +263,32 @@ class App(Adw.Application):
             self.start.melde(tr("Das Projekt lässt sich nicht anlegen: {fehler}", fehler=fehler.strerror))
             return None
         return self.oeffne(ordner, fragen=False)
+
+    def projekt_waehlen(self):
+        """Öffnen …: Ein Projekt ist ein Ordner. Wer darin eine Ebene zu tief gerät, bekommt es trotzdem."""
+        fenster = self.get_active_window()
+        if self.prozess or self.start and self.start.stapel.get_visible_child_name() == "zahl" or \
+                isinstance(fenster, Adw.ApplicationWindow) and fenster.get_visible_dialog():
+            return
+        wahl = Gtk.FileDialog(title=tr("Projekt öffnen"), accept_label=tr("Öffnen"))
+        if umgebung.ablage().is_dir():
+            wahl.set_initial_folder(Gio.File.new_for_path(str(umgebung.ablage())))
+
+        def gewaehlt(d, ergebnis):
+            try:
+                pfad = d.select_folder_finish(ergebnis).get_path()
+            except GLib.Error:
+                return
+            self.oeffne_gewaehltes(pfad, fenster)
+        wahl.select_folder(fenster, None, gewaehlt)
+
+    def oeffne_gewaehltes(self, pfad, fenster):
+        ordner = pfad and ablegen.projekt_zu(pfad)
+        if ordner:
+            return self.oeffne(ordner)
+        if fenster:
+            fenster.melde(tr("Das ist kein Projekt von LiFlow."))
+        return None
 
     # ---- Aufnahme ----
     def mikrofon_an(self):
@@ -430,6 +465,7 @@ class App(Adw.Application):
                 self.start.melde(tr("Das Projekt lässt sich nicht öffnen: {fehler}", fehler=fehler))
                 return None
             self.editoren.append(e)
+            ablegen.merke(e.p.ordner)
         if self.start:
             self.start.close()
             self.start = None

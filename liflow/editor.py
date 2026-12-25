@@ -1,12 +1,14 @@
 """Schnittfenster: Vorschau, Einstellungen, Zeitachse."""
 import copy
+import errno
+import shutil
 import threading
 from pathlib import Path
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from .i18n import tr
-from . import ausgabe, bewegung, einstellungen, umgebung, untertitel
+from . import ablegen, ausgabe, bewegung, einstellungen, frei, medienserver, umgebung, untertitel
 from .bild import bildkasten, zoom
 from .abspielleiste import Abspielleiste, dauer
 from .inspektor import Inspektor
@@ -80,6 +82,10 @@ class Editor(Adw.ApplicationWindow):
         self.export_knopf = Gtk.Button(label=tr("Exportieren …"), tooltip_text=tr("Strg+E"))
         self.export_knopf.add_css_class("suggested-action")
         self.export_knopf.connect("clicked", lambda *_: self.export_dialog())
+        self.letzte = Gio.Menu()
+        self.projekt_knopf = Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text=tr("Projekt"), menu_model=self.projektmenue())
+        self.projekt_knopf.set_create_popup_func(lambda *_: self.fuelle_letzte())
+        kopf.pack_end(self.projekt_knopf)
         kopf.pack_end(self.export_knopf)
         k = Gtk.Button(icon_name="emblem-system-symbolic", tooltip_text=tr("Einstellungen"))
         k.connect("clicked", lambda *_: Einstellungen(lambda: self.geaendert(sichern=False)).present(self))
@@ -180,7 +186,7 @@ class Editor(Adw.ApplicationWindow):
         ansicht = Adw.ToolbarView(content=self.meldungen)
         ansicht.add_top_bar(kopf)
         self.set_content(ansicht)
-        self.beim_schnitt_gesperrt = (self.inspektor, achse, fuss, self.export_knopf, self.zurueck, self.vor, self.format_knopf, self.mass_knopf)
+        self.beim_schnitt_gesperrt = (self.inspektor, achse, fuss, self.export_knopf, self.zurueck, self.vor, self.format_knopf, self.mass_knopf, self.projekt_knopf)
 
     def menue(self, name, eintraege, tat):
         """Menü, in dem genau ein Eintrag gewählt ist."""
@@ -593,7 +599,7 @@ class Editor(Adw.ApplicationWindow):
                 return
             pfad = Path(datei.get_path())
             self.medium_holen(lambda _f: pfad, pfad.stem)
-        Gtk.FileDialog(title=tr("Medien einsetzen")).open(self, None, gewaehlt)
+        Gtk.FileDialog(title=tr("Datei öffnen")).open(self, None, gewaehlt)
 
     def abgelegt(self, _ziel, liste, _x, _y):
         for d in liste.get_files():
@@ -602,18 +608,29 @@ class Editor(Adw.ApplicationWindow):
                 self.medium_holen(lambda _f, p=pfad: p, pfad.stem)
         return True
 
-    def medium_holen(self, quelle, titel, angabe=None):
+    def medium_holen(self, quelle, titel, angabe=None, herkunft=None):
         """Laden und umwandeln im Hintergrund, dann an der Stelle einfügen, an der die Abspielposition beim Auswählen stand."""
         t = min(self.spieler.t, self.p.laenge)
         meldung = Adw.Toast(title=tr("„{value}“ wird vorbereitet …", value=titel[:40]), timeout=0)
         self.meldungen.add_toast(meldung)
+        self.holt += 1
 
-        def fortschritt(p):
-            GLib.idle_add(lambda: meldung.set_title(tr("„{value}“ wird geladen: {round} %", value=titel[:40], round=round(p * 100))))
+        ab = []
+        meldung.set_button_label(tr("Abbrechen"))
+        meldung.connect("button-clicked", ab.append)
+
+        def fortschritt(p, n):
+            if ab or self.geschlossen:
+                raise frei.Abgebrochen
+            GLib.idle_add(lambda: meldung.set_title(tr("„{value}“ wird geladen: {round} % von {mb} MB", value=titel[:40], round=round(p * 100), mb=max(1, round(n / 1e6)))))
 
         def fertig(daten, fehler):
+            self.holt -= 1
             meldung.dismiss()
-            if self.geschlossen:
+            if ab and daten:                    # erst beim Umwandeln abgebrochen; die Fassung im Projekt ist neu angelegt und noch nirgends benutzt
+                rest = self.p.ordner / "medien" / daten["datei"]
+                shutil.rmtree(rest) if rest.is_dir() else rest.unlink(missing_ok=True)
+            if self.geschlossen or ab:
                 return False
             if fehler:
                 self.fehler(tr("Das Medium ließ sich nicht einsetzen"), fehler)
@@ -621,6 +638,8 @@ class Editor(Adw.ApplicationWindow):
             daten.update(titel=titel)
             if angabe:
                 daten["quelle"] = angabe
+            if herkunft:                        # nur fürs Projekt, nie im Quellenhinweis des Films
+                daten["herkunft"] = herkunft
             self.schnitt_ende(False)
             self.halt()
             c = self.p.neues_medium(t, daten)
@@ -635,9 +654,13 @@ class Editor(Adw.ApplicationWindow):
             except Exception as e:
                 daten, fehler = None, str(e) or type(e).__name__
             GLib.idle_add(fertig, daten, fehler)
+            frei.raeume_auf()
+            medienserver.raeume_auf()
         threading.Thread(target=arbeit, daemon=True).start()
 
     geschlossen = False
+    kopie = None                                # läuft gerade „Sichern unter …“: {"ab": abbrechen, …}
+    holt = 0                                    # Medien, die gerade in den Projektordner kommen
 
     def markiere(self, anfang):
         """I und O: Anfang oder Ende des Bereichs an die Abspielposition setzen."""
@@ -948,6 +971,10 @@ class Editor(Adw.ApplicationWindow):
 
     def taste(self, _c, wert, _code, mod):
         fokus = self.get_focus()
+        if mod & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SUPER_MASK) and Gdk.keyval_to_lower(wert) == Gdk.KEY_s and \
+                not self.get_visible_dialog() and not self.vor_schnitt:        # auch mitten im Schreiben eines Textes
+            self.sichern_unter() if mod & Gdk.ModifierType.SHIFT_MASK else self.sichern()
+            return True
         if isinstance(fokus, (Gtk.Text, Gtk.TextView)) or self.get_visible_dialog():
             if wert == Gdk.KEY_Escape and isinstance(fokus, (Gtk.TextView, Gtk.Text)):
                 self.leinwand.grab_focus()
@@ -1029,17 +1056,216 @@ class Editor(Adw.ApplicationWindow):
         if not name or name == self.p.name:
             self.titel.set_text(self.p.name)
             return
-        if ziel.exists():
-            self.melde(tr("Dieser Name ist schon vergeben."))
+        if self.beschaeftigt():
             self.titel.set_text(self.p.name)
             return
-        self.p.ordner.rename(ziel)
-        self.p.ordner = ziel
+        try:
+            if ziel.exists():
+                raise OSError(0, tr("Dieser Name ist schon vergeben."))
+            self.p.ordner.rename(ziel)
+        except OSError as e:
+            self.melde(ablegen.grund(e))
+            self.titel.set_text(self.p.name)
+            return
+        self.umgezogen(ziel)
+
+    def umgezogen(self, ordner):
+        """Das Projekt liegt jetzt dort und trägt einen selbst gewählten Namen."""
+        self.p.umgezogen(ordner)
+        self.p.benannt = True
+        ablegen.merke(ordner)
         self.leinwand.bilder.zu()           # merkt sich Pfade
         self.zeitleiste.neue_pfade()
-        self.set_title(name)
+        self.spieler.kennung = None         # der Mischer könnte mitten im Lesen gewesen sein
+        self.titel.set_text(self.p.name)
+        self.set_title(self.p.name)
         self.set_focus(None)
-        self.neu_zeichnen()
+        self.geaendert()
+
+    # ---- Sichern und Öffnen ----
+    def projektmenue(self):
+        for name, tat in (("sichern", self.sichern), ("sichern-unter", self.sichern_unter), ("zeigen", self.ordner_zeigen)):
+            a = Gio.SimpleAction.new(name, None)
+            a.connect("activate", lambda _a, _p, tat=tat: tat())
+            self.add_action(a)
+
+        def teil(*eintraege):
+            m = Gio.Menu()
+            for titel, aktion, taste in eintraege:
+                i = Gio.MenuItem.new(titel, aktion)
+                if taste:                       # nur zur Anzeige; die Tasten selbst nimmt taste() an
+                    i.set_attribute_value("accel", GLib.Variant("s", taste))
+                m.append_item(i)
+            return m
+        oben = teil((tr("Öffnen …"), "app.waehlen", None))
+        oben.append_submenu(tr("Letzte Projekte"), self.letzte)
+        menue = Gio.Menu()
+        for m in (oben, teil((tr("Sichern"), "win.sichern", "<Control>s"), (tr("Sichern unter …"), "win.sichern-unter", "<Shift><Control>s")),
+                  teil((tr("Projektordner zeigen"), "win.zeigen", None))):
+            menue.append_section(None, m)
+        return menue
+
+    def fuelle_letzte(self):
+        self.letzte.remove_all()
+        for o in [o for o in ablegen.letzte() if o != self.p.ordner][:10]:
+            i = Gio.MenuItem.new(o.name.removesuffix(".liflow").replace("_", "__"), None)
+            i.set_action_and_target_value("app.oeffnen", GLib.Variant("s", str(o)))
+            self.letzte.append_item(i)
+
+    def ordner_zeigen(self):
+        Gtk.FileLauncher.new(Gio.File.new_for_path(str(self.p.ordner))).open_containing_folder(self, None, None)
+
+    def beschaeftigt(self):
+        """Solange etwas in den Projektordner geschrieben wird, bleibt er, wo er ist."""
+        ziel = self.get_application().ziel
+        if self.sprecher or ziel and ziel[0] is self:
+            self.melde(tr("Beende zuerst die Aufnahme."))
+        elif self.holt:
+            self.melde(tr("Warte, bis das Medium eingesetzt ist."))
+        else:
+            return False
+        return True
+
+    def sichern(self):
+        """Sofort sichern. Trägt das Projekt noch den Namen, den LiFlow ihm gab, einmal nach Name und Ort fragen."""
+        if self.titel.get_editing():
+            self.titel.stop_editing(True)
+        try:
+            self.p.sichern()
+        except OSError as e:
+            self.fehler(tr("Sichern fehlgeschlagen"), ablegen.grund(e))
+            return
+        if self.p.benannt or not ablegen.VON_SELBST.fullmatch(self.p.name):
+            self.melde(tr("Gesichert"))
+        elif not self.beschaeftigt():
+            self.frage_ablage(False)
+
+    def sichern_unter(self):
+        if not self.beschaeftigt():
+            self.frage_ablage(True)
+
+    def frage_ablage(self, kopie):
+        """Name und Ort. kopie: Das Projekt bleibt, wie es ist, und es geht in der Kopie weiter; sonst zieht es um."""
+        self.halt()
+        d = self.dialog = Adw.AlertDialog(heading=tr("Sichern unter …") if kopie else tr("Projekt sichern"),
+                                          body=tr("Legt eine vollständige Kopie an und arbeitet darin weiter.") if kopie else "")
+        ort = [self.p.ordner.parent]
+        gruppe = Adw.PreferencesGroup()
+        d.name = Adw.EntryRow(title=tr("Name"), text=self.p.name, activates_default=True)
+        wo = Adw.ActionRow(title=tr("Ort"), subtitle_lines=1, activatable=True)
+        wo.add_suffix(Gtk.Image(icon_name="folder-open-symbolic"))
+        hinweis = Gtk.Label(wrap=True, xalign=0, visible=False, margin_top=8)
+        hinweis.add_css_class("error")
+        gruppe.add(d.name)
+        gruppe.add(wo)
+        kasten = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        kasten.append(gruppe)
+        kasten.append(hinweis)
+        d.set_extra_child(kasten)
+        d.add_response("nein", tr("Abbrechen"))
+        d.add_response("ja", tr("Sichern"))
+        d.set_response_appearance("ja", Adw.ResponseAppearance.SUGGESTED)
+        d.set_default_response("ja")
+        d.set_close_response("nein")
+
+        def ziel():
+            return ort[0] / (ablegen.dateiname(d.name.get_text()) + ".liflow")
+
+        def pruefe(*_):
+            wo.set_subtitle(GLib.markup_escape_text(str(ort[0]).replace(str(Path.home()), "~", 1)))
+            leer = not ablegen.dateiname(d.name.get_text())
+            vergeben = not leer and ziel().exists() and (kopie or ziel() != self.p.ordner)
+            hinweis.set_label(tr("Dieser Name ist schon vergeben."))
+            hinweis.set_visible(vergeben)
+            d.set_response_enabled("ja", not leer and not vergeben)
+
+        def setze_ort(pfad):
+            innen = ablegen.projekt_zu(pfad)        # nicht in ein Projekt hinein
+            ort[0] = innen.parent if innen else Path(pfad)
+            pruefe()
+        d.setze_ort = setze_ort
+
+        def waehlen(*_):
+            wahl = Gtk.FileDialog(title=tr("Ort"), initial_folder=Gio.File.new_for_path(str(ort[0])))
+
+            def gewaehlt(w, ergebnis):
+                try:
+                    pfad = w.select_folder_finish(ergebnis).get_path()
+                except GLib.Error:
+                    return
+                if pfad:
+                    setze_ort(pfad)
+            wahl.select_folder(self, None, gewaehlt)
+        wo.connect("activated", waehlen)
+        d.name.connect("changed", pruefe)
+        pruefe()
+        d.connect("response", lambda _d, a: a == "ja" and self.lege_ab(ziel(), kopie))
+        d.present(self)
+        d.name.grab_focus()
+
+    def lege_ab(self, ziel, kopie):
+        """Umbenennen geht sofort; eine Kopie und der Umzug auf einen anderen Datenträger laufen mit Fortschritt im Hintergrund."""
+        alt = self.p.ordner
+        try:
+            self.p.sichern()
+            if not kopie:
+                if ziel != alt:
+                    if ziel.exists():
+                        raise OSError(0, tr("Dieser Name ist schon vergeben."))
+                    alt.rename(ziel)
+                self.umgezogen(ziel)
+                self.melde(tr("Gesichert"))
+                return
+        except OSError as e:
+            if e.errno != errno.EXDEV:              # anderer Datenträger: kopieren
+                self.fehler(tr("Sichern fehlgeschlagen"), ablegen.grund(e))
+                return
+        balken = Gtk.ProgressBar(show_text=True)
+        d = self.dialog = Adw.AlertDialog(heading=tr("Projekt wird gesichert …"), extra_child=balken)
+        d.add_response("nein", tr("Abbrechen"))
+        d.set_close_response("nein")
+        zustand = self.kopie = {"ab": False, "fertig": False}
+        app = self.get_application()
+        app.hold()                          # auch wenn das Fenster zugeht, wird noch aufgeräumt
+
+        def antwort(*_):
+            zustand["ab"] = not zustand["fertig"]
+        d.connect("response", antwort)
+
+        def ende(fehler):
+            zustand["fertig"] = True
+            app.release()
+            d.force_close()
+            if self.geschlossen or isinstance(fehler, ablegen.Abgebrochen):
+                return False
+            if fehler:
+                self.fehler(tr("Sichern fehlgeschlagen"), ablegen.grund(fehler) if isinstance(fehler, OSError) else str(fehler))
+                return False
+            unberuehrt = self.p.unberuehrt()
+            self.umgezogen(ziel)
+            if unberuehrt:
+                Projekt(alt).entferne_unberuehrtes()
+            elif not kopie and not in_papierkorb(alt):
+                self.melde(tr("Gesichert. Das bisherige Projekt ließ sich nicht in den Papierkorb legen."))
+                return False
+            self.melde(tr("Gesichert"))
+            return False
+
+        def arbeit():
+            stand = [-1]
+
+            def fortschritt(p):
+                if int(p * 100) != stand[0]:
+                    stand[0] = int(p * 100)
+                    GLib.idle_add(lambda: balken.set_fraction(p) and False)
+            try:
+                ablegen.kopiere(alt, ziel, fortschritt, lambda: zustand["ab"])
+                fehler = None
+            except Exception as e:
+                fehler = e
+            GLib.idle_add(ende, fehler)
+        threading.Thread(target=arbeit, daemon=True).start()
+        d.present(self)
 
     def leer_gemeldet(self):
         if not self.p.clips:
@@ -1172,6 +1398,8 @@ class Editor(Adw.ApplicationWindow):
         self.schnitt_ende(False)
         self.halt()
         self.geschlossen = True
+        if self.kopie:
+            self.kopie["ab"] = True
         self.p.sichern()
         self.spieler.zu()
         self.leinwand.zu()

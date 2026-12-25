@@ -8,8 +8,10 @@ from .i18n import tr
 
 DATEI = Path(GLib.get_user_config_dir()) / "liflow.json"
 # Quellenhinweis: ab Werk an; beim ersten Start wird gefragt, danach gilt die Antwort, bis man sie in den Einstellungen ändert
-WERTE = {"ton": True, "mikrofon": False, "kamera": False, "quelle": "bildschirm", "bereich": None, "hoechstens": 0, "quellenhinweis": True, "quellen_gefragt": False, "netz": True, "direkt_gefragt": False,
+WERTE = {"ton": True, "mikrofon": False, "kamera": False, "quelle": "bildschirm", "bereich": None, "hoechstens": 0, "quellenhinweis": True, "quellen_gefragt": False, "netz": True, "direkt_gefragt": False, "sensibel": False, "quellen_aus": [],
+         "medienserver": [], "medienquelle": "alle", "geraet": "",     # Zugangszeichen nur im Schlüsselbund
          "miniaturen": True, "einrasten": True,
+         "projekte": [],                    # Projekte außerhalb der Ablage, zuletzt geöffnete zuerst
          "server": "", "tls": None, "sprache": None}
 try:
     WERTE.update(json.loads(DATEI.read_text()))
@@ -47,6 +49,22 @@ def zeichen():
         except Exception:
             return None
     return _zeichen
+
+
+def geheim(name):
+    Secret, s = _schema()
+    try:
+        return Secret.password_lookup_sync(s, {"art": name}, None)
+    except Exception:                       # Schlüsselbund gesperrt oder nicht da
+        return None
+
+
+def setze_geheim(name, wert, titel=""):
+    Secret, s = _schema()
+    if wert:
+        Secret.password_store_sync(s, {"art": name}, Secret.COLLECTION_DEFAULT, titel, wert, None)
+    else:
+        Secret.password_clear_sync(s, {"art": name}, None)
 
 
 def setze_zeichen(wert):

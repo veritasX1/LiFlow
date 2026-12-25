@@ -1321,6 +1321,451 @@ H: Handlers=mouse3 event20
         with self.assertRaises(ValueError):
             quellen.abruf("file:///etc/hostname")
 
+    def test_ablegen(self):
+        """Kopie vollständig und unabhängig, Original unberührt; Fehler und Abbruch hinterlassen nichts; Letzte Projekte nach Bearbeitung."""
+        import os
+        import time
+        from unittest import mock
+        from liflow import ablegen, einstellungen, umgebung
+        inhalt = lambda o: {str(d.relative_to(o)): (d.read_bytes(), d.stat().st_mtime_ns) for d in o.rglob("*") if d.is_file()}
+        orte = hilfe.ORT / "orte"
+        ablage, stick = orte / "ablage", orte / "stick"
+        ablage.mkdir(parents=True)
+        stick.mkdir()
+        p = frisch(ALT)
+        p.neuer_untertitel(0.5)
+        p.neue_marke(1.0, "Mitte")
+        c = next(c for c in p.clips if c["art"] == "bild")
+        c["kf"] = {"x": [[c["von"], 0.2, "linear"]]}
+        p.sichern()
+        vorher, werte = inhalt(ALT), []
+        kopie = ablegen.kopiere(ALT, stick / "Kopie.liflow", werte.append)
+        self.assertEqual(inhalt(kopie), vorher)
+        self.assertEqual(inhalt(ALT), vorher)
+        self.assertEqual((werte[-1], werte), (1.0, sorted(werte)))
+        shutil.move(ALT, ALT.with_name("weg"))          # die Kopie braucht das Original nicht
+        try:
+            q = Projekt(kopie)
+            self.assertEqual(q.daten(), p.daten())
+            self.assertTrue(q.aufnahmen[0].film.is_file() and str(q.aufnahmen[0].film).startswith(str(kopie)))
+        finally:
+            shutil.move(ALT.with_name("weg"), ALT)
+        # Fehler: nichts bleibt liegen, das Original bleibt, wie es ist
+        with mock.patch.object(umgebung, "frei", return_value=1000), self.assertRaises(OSError) as e:
+            ablegen.kopiere(ALT, stick / "Voll.liflow")
+        self.assertIn("Speicherplatz", ablegen.grund(e.exception))
+        with mock.patch.object(ablegen.os, "fsync", side_effect=OSError(28, "voll")), self.assertRaises(OSError):
+            ablegen.kopiere(ALT, stick / "Voll.liflow")
+        with self.assertRaises(ablegen.Abgebrochen):
+            ablegen.kopiere(ALT, stick / "Ab.liflow", ab=lambda: True)
+        with self.assertRaises(FileExistsError):
+            ablegen.kopiere(ALT, kopie)
+        with self.assertRaises(OSError):
+            ablegen.kopiere(ALT, ALT / "medien" / "innen.liflow")
+        stick.chmod(0o555)
+        try:
+            with self.assertRaises(OSError) as e:
+                ablegen.kopiere(ALT, stick / "Zu.liflow")
+            self.assertIn("schreiben", ablegen.grund(e.exception))
+        finally:
+            stick.chmod(0o755)
+        self.assertEqual([o.name for o in stick.iterdir()], ["Kopie.liflow"])
+        self.assertEqual(inhalt(ALT), vorher)
+        # Unverändert gesichert zählt nicht als bearbeitet
+        os.utime(kopie / "projekt.json", (1000, 1000))
+        q.sichern()
+        self.assertEqual(ablegen.bearbeitet(kopie), 1000)
+        with mock.patch.object(umgebung, "ablage", return_value=ablage), mock.patch.dict(einstellungen.WERTE, projekte=[]), mock.patch.object(einstellungen, "DATEI", orte / "e.json"):
+            a, b = Projekt.neu(ablage / "A.liflow"), Projekt.neu(ablage / "B.liflow")
+            os.utime(a.ordner / "projekt.json", (3000, 3000))
+            os.utime(b.ordner / "projekt.json", (2000, 2000))
+            ablegen.merke(kopie)
+            ablegen.merke(a.ordner)
+            self.assertEqual(einstellungen.WERTE["projekte"], [str(kopie)])
+            self.assertEqual([o.name for o in ablegen.letzte()], ["A.liflow", "B.liflow", "Kopie.liflow"])
+            q.neue_marke(2.0)
+            self.assertEqual(ablegen.letzte()[0], kopie)
+            kopie.rename(orte / "abgezogen")
+            self.assertEqual(len(ablegen.letzte()), 2)
+        # Namen, die LiFlow vergibt, und selbst gewählte
+        for name in ("Projekt 25.12.2026 05.31", "Aufnahme 25.12.2026 05.31 (2)", "Recording 2026-12-25 05.31", "Projet 25-12-2026 05.31"):
+            self.assertTrue(ablegen.VON_SELBST.fullmatch(name), name)
+        for name in ("Urlaub", "Projekt Oma", "Projekt 25.12.2026 05.31 fertig"):
+            self.assertFalse(ablegen.VON_SELBST.fullmatch(name), name)
+        a.benannt = True                                # leer, aber mit Absicht gesichert: bleibt
+        a.sichern()
+        self.assertFalse(Projekt(a.ordner).entferne_unberuehrtes())
+        self.assertTrue(b.entferne_unberuehrtes())
+        a.ordner.rename(ablage / "C.liflow")
+        a.umgezogen(ablage / "C.liflow")
+        self.assertEqual(a.aufnahmen[0].film, ablage / "C.liflow/aufnahme.mp4")
+
+    def test_quellen_gleichzeitig(self):
+        """Jede Quelle zeigt ihre Treffer sofort, langsame und tote bremsen nichts, nichts wechselt den Platz, Doppeltes kommt einmal."""
+        import time
+        from unittest import mock
+        from liflow import quellen
+        t = lambda nr, titel="": quellen._treffer(nr, titel or nr, "X", "CC0", "Q", "https://x/" + nr, None, "mp4")
+        def nach(s, *treffer, fehler=None):
+            def f(*_a, **_k):
+                time.sleep(s)
+                if fehler:
+                    raise fehler
+                return list(treffer)
+            return f
+        def lauf(**f):
+            stand, ab = [], time.monotonic()
+            with mock.patch.multiple(quellen, FRIST=0.8, **f):
+                liste, ganz = quellen.suche("q", "video", teil=lambda x: stand.append((time.monotonic() - ab, [y["id"] for y in x])))
+            return [x["id"] for x in liste], ganz, stand, time.monotonic() - ab
+        ids, ganz, stand, _z = lauf(commons=nach(0.3, t("c1", "Wald"), t("c2")), peertube=nach(0.05, t("p1", "Wald")), nasa=nach(0, fehler=OSError("tot")), archive=nach(0, t("a1")))
+        self.assertEqual((ids, ganz), (["p1", "c2", "a1"], False))              # das Archiv zuletzt, „Wald“ von X nur einmal
+        self.assertLess(stand[0][0], 0.2)
+        self.assertTrue(all(b[1][:len(a[1])] == a[1] for a, b in zip(stand, stand[1:])))
+        ids, ganz, stand, z = lauf(commons=nach(5, t("c1")), peertube=nach(0, t("p1")), nasa=nach(0), archive=nach(0.1, t("a1")))
+        self.assertEqual((ids, ganz), (["p1", "a1"], False))
+        self.assertTrue(0.7 < z < 1.2, z)
+        ids, ganz, *_r = lauf(commons=nach(0), peertube=nach(0), nasa=nach(0), archive=nach(0, t("a1")))
+        self.assertEqual((ids, ganz), (["a1"], True))
+        with self.assertRaisesRegex(OSError, "tot"):
+            lauf(**{n: nach(0, fehler=OSError("tot")) for n in ("commons", "peertube", "nasa", "archive")})
+        ab = time.monotonic()
+        with mock.patch.multiple(quellen, commons=nach(2), peertube=nach(2), nasa=nach(2), archive=nach(2)):
+            self.assertEqual(quellen.suche("q", "video", ab=lambda: time.monotonic() - ab > 0.2)[0], [])      # überholt
+            self.assertEqual(quellen.suche("q", "video", aus=[w.name for w in quellen.QUELLEN]), ([], True))
+        self.assertLess(time.monotonic() - ab, 0.8)
+
+    def test_sperren(self):
+        """Eine gebremste Quelle wird so lange nicht mehr gefragt, wie sie verlangt, auch nach einem Neustart."""
+        import time
+        from unittest import mock
+        from liflow import quellen, umgebung
+        kopf = {"Retry-After": "86224"}
+        try:
+            with mock.patch.object(quellen.Leitung, "hole", return_value=(429, kopf, b"")) as h:
+                for _i in range(3):
+                    with self.assertRaises(quellen.Gesperrt):
+                        quellen._json("https://sperre.test/x?y=1")
+                self.assertEqual(h.call_count, 1)
+                quellen._sperren = None                 # Neustart
+                with self.assertRaises(quellen.Gesperrt):
+                    quellen._json("https://sperre.test/x")
+                self.assertEqual(h.call_count, 1)
+                self.assertGreater(quellen._sperren["sperre.test"], time.time() + 86000)
+                h.return_value = 200, {}, b'{"a": 1}'
+                quellen._sperren["sperre.test"] = time.time() - 1
+                self.assertEqual(quellen._json("https://sperre.test/x"), {"a": 1})
+            with self.assertRaises(ValueError):
+                quellen._json("http://sperre.test/x")
+        finally:
+            quellen._sperren = None
+            (umgebung.cache() / "sperren.json").unlink(missing_ok=True)
+
+    def test_quellen_auslesen(self):
+        """Lizenzregeln und Dateiwahl der einzelnen Quellen."""
+        import io
+        from unittest import mock
+        from liflow import frei, quellen
+        u = "509d3fe2-80f5-4a03-8496-95a51b8e6917"
+        video = lambda lz, host="a.test", **w: {"uuid": u, "name": "V", "licence": {"id": lz}, "account": {"host": host, "displayName": "N"}, "duration": 3, **w}
+        with mock.patch.object(quellen, "_json", return_value={"data": [video(1), video(4), video(2, "böse/../x"), video(7, isLive=True), video(None)]}) as j:
+            v, = quellen.peertube("q", "video", 1, True)
+            self.assertEqual((v["datei"], v["lizenz"], v["quelle"], v["weg"]), (f"https://a.test/api/v1/videos/{u}", "CC BY", "PeerTube (a.test)", "peertube"))
+            self.assertTrue("nsfw=both" in j.call_args.args[0] and "start=40" in j.call_args.args[0] and "licenceOneOf=1&licenceOneOf=2&licenceOneOf=7" in j.call_args.args[0])
+        n = lambda nr, **w: {"data": [{"nasa_id": nr, "title": nr, "center": "JSC", **w}], "links": [{"render": "image", "href": f"http://x/{nr} a~{b}.jpg", "width": b} for b in (300, 1900, 4000)]}
+        with mock.patch.object(quellen, "_json", return_value={"collection": {"items": [n("a"), n("b", description="© ESA")]}}):
+            b, = quellen.nasa("q", "bild", 0)
+            self.assertEqual((b["datei"], b["vorschau"]), ("https://x/a%20a~1900.jpg", "https://x/a%20a~300.jpg"))
+            self.assertFalse(frei.gemeinfrei(b))            # die NASA will genannt werden
+        lz = "http://creativecommons.org/licenses/{}/3.0/".format
+        with mock.patch.object(quellen, "_json", return_value={"response": {"docs": [{"identifier": str(i), "title": "T", "licenseurl": x} for i, x in enumerate(
+                (lz("by"), lz("by-nc"), lz("by-nd"), lz("by-nc-sa"), lz("by-sa"), "https://x", None, "http://creativecommons.org/publicdomain/zero/1.0/"))]}}):
+            self.assertEqual([t["lizenz"] for t in quellen.archive("q", "video", 0)], ["CC BY 3.0", "CC BY-SA 3.0", "CC0"])
+        def loese(weg, endung, antwort):
+            with mock.patch.object(quellen, "abruf", side_effect=lambda *_a: io.BytesIO(json.dumps(antwort).encode())):
+                return quellen.aufloesen({"weg": weg, "endung": endung, "datei": "https://x"})
+        f = lambda h, mb, **w: {"resolution": {"id": h}, "size": mb << 20, "fileUrl": f"https://x/{h}.mp4", **w}
+        self.assertEqual(loese("peertube", "mp4", {"files": [f(1080, 90), f(720, 40), f(360, 9)]}), (["https://x/720.mp4", "https://x/360.mp4"], "mp4", None))
+        self.assertEqual(loese("peertube", "mp4", {"streamingPlaylists": [{"files": [f(720, 900, hasAudio=True, hasVideo=True), f(480, 600, hasAudio=True, hasVideo=True)]}]})[0], ["https://x/480.mp4"])
+        self.assertEqual(loese("peertube", "mp4", {"streamingPlaylists": [{"files": [f(720, 9, hasAudio=False, hasVideo=True), f(0, 1, hasAudio=True, hasVideo=False)]}]}),
+                         (["https://x/720.mp4"], "mp4", "https://x/0.mp4"))
+        self.assertEqual(loese("peertube", "mp4", {"files": [f(720, 9, fileDownloadUrl="https://x/d720.mp4"), f(360, 1)]})[0], ["https://x/d720.mp4", "https://x/720.mp4", "https://x/360.mp4"])
+        with self.assertRaises(ValueError):
+            loese("peertube", "mp4", {"downloadEnabled": False, "files": [f(720, 1)]})
+        namen = [f"http://x/a~{x}.mp4" for x in ("orig", "medium", "small", "mobile")]
+        for gross, erwartet in ((set(), "medium"), ({"medium"}, "small"), ({"medium", "small"}, "mobile")):
+            with mock.patch.object(quellen, "_groesse", side_effect=lambda u: 10 ** 9 if any(g in u for g in gross) else 10 ** 6):
+                self.assertEqual(loese("nasa", "mp4", namen)[0], [f"https://x/a~{erwartet}.mp4"])
+        self.assertEqual(loese("nasa", "mp4", ["http://x/a b~orig.mp4", "http://x/a b~medium.mp4"])[0], ["https://x/a%20b~medium.mp4"])
+        with self.assertRaises(ValueError):
+            loese("nasa", "mp4", ["http://x/a.srt"])
+        self.assertEqual(loese("archive", "mp4", {"metadata": {"identifier": "i"}, "files": [{"name": "o r.mp4", "size": "5", "height": "480"}, {"name": "x.ogv"}]})[0],
+                         ["https://archive.org/download/i/o%20r.mp4"])
+
+    def test_abgelehnte_server(self):
+        """Was sich nicht herunterladen lässt, wird nicht wieder angeboten; nach zwei Ablehnungen gilt das für den Server. Fehlt eine Fassung, kommt die nächste."""
+        from unittest import mock
+        from liflow import frei, quellen, umgebung
+        t = lambda n, server="a.test": quellen._treffer(f"pt{n}", "T", "U", "CC BY", f"PeerTube ({server})", f"https://{server}/{n}", None, "mp4", weg="peertube")
+        datei = umgebung.cache() / "abgelehnt.json"
+        try:
+            quellen._abgelehnt = {}
+            with mock.patch.object(quellen, "aufloesen", side_effect=ValueError("nicht freigegeben")):
+                for n in (1, 2):
+                    self.assertTrue(quellen.ladbar(t(3)))
+                    with self.assertRaises(frei.NetzFehler):
+                        frei.lade(t(n))
+                    self.assertFalse(quellen.ladbar(t(n)))
+            quellen._abgelehnt = None                   # Neustart
+            self.assertEqual([quellen.ladbar(x) for x in (t(3), t(3, "b.test"))], [False, True])
+            quellen._abgelehnt = {}
+            versuche = []
+            def hole(u, name, _f):
+                versuche.append(u)
+                if u != "c":
+                    raise frei.Abgelehnt("404")
+                return umgebung.cache()
+            with mock.patch.object(quellen, "aufloesen", return_value=(["a", "b", "c"], "mp4", None)), mock.patch.object(frei, "hole", side_effect=hole):
+                frei.lade(t(4))
+            self.assertEqual((versuche, quellen.ladbar(t(4))), (["a", "b", "c"], True))
+            with mock.patch.object(quellen, "aufloesen", side_effect=OSError("kein Netz")), self.assertRaises(frei.NetzFehler):
+                frei.lade(t(5))
+            self.assertTrue(quellen.ladbar(t(5)))       # gestört ist nicht abgelehnt
+        finally:
+            quellen._abgelehnt = None
+            datei.unlink(missing_ok=True)
+
+    def test_medienserver(self):
+        """Emby und Jellyfin: erkennen, anmelden, suchen, Ausschnitt holen. Passwort und Zeichen stehen nirgends, am Server ändert sich nichts."""
+        import subprocess
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest import mock
+        from liflow import einstellungen, medienserver as ms, umgebung
+        from liflow.medien import Teil, uebernehmen
+        from liflow.serverfenster import teil
+        import medienserver_nachbau as nb
+        bund, alt = {}, dict(einstellungen.WERTE)
+        with tempfile.TemporaryDirectory() as x, mock.patch.object(einstellungen, "geheim", bund.get), mock.patch.object(einstellungen, "setze_geheim", lambda n, w, t="": bund.update({n: w}) if w else bund.pop(n, None)):
+            n = nb.Nachbau(Path(x) / "emby", film=60)
+            j = nb.Nachbau(Path(x) / "jelly", jellyfin=True, film=2)
+            try:
+                with self.assertRaisesRegex(ms.ServerFehler, "Benutzername oder Passwort"):
+                    ms.pruefe(n.ort, "erika.mustermann", "falsch")
+                with self.assertRaisesRegex(ms.ServerFehler, "API-Schlüssel"):
+                    ms.pruefe(n.ort, schluessel="falsch")
+                with self.assertRaisesRegex(ms.ServerFehler, "https"):
+                    ms.adresse("http://1.1.1.1:8096")
+                self.assertEqual(ms.adresse("1.1.1.1"), ["https://1.1.1.1:443"])
+                self.assertEqual(ms.adresse("http://127.0.0.1:8096/web/index.html"), ["http://127.0.0.1:8096"])
+                for seite in ("/web/index.html#!/home?serverId=1", "/web/#/home.html", "/web/", "/emby/web/index.html#!/item?id=7"):
+                    self.assertEqual(ms.pruefe(n.ort + seite, "erika.mustermann", nb.PASSWORT)[0]["adresse"], f"http://{n.ort}/emby", seite)
+                for falsch in ("", "a b", "ftp://127.0.0.1", "http://wer:was@127.0.0.1", "127.0.0.1:x"):
+                    with self.assertRaises(ms.ServerFehler, msg=falsch):
+                        ms.adresse(falsch)
+                e, z, auswahl = ms.pruefe(j.ort, schluessel=nb.SCHLUESSEL)
+                self.assertEqual((e["art"], [b for _i, b in auswahl]), ("jellyfin", ["erika.mustermann", "gast"]))
+                e, z, auswahl = ms.pruefe(n.ort, "erika.mustermann", nb.PASSWORT)
+                self.assertEqual((e["art"], z, auswahl), ("emby", nb.ZEICHEN, []))
+                e = ms.eintragen(e, z)
+                self.assertEqual(ms.eintragen({**e}, z)["name"], "Emby 2")
+                s = ms.server(e["id"])
+                self.assertEqual([[b for _i, b in s.bereiche(a)] for a in ("video", "musik")], [["Filme", "Heimvideos"], ["Musik"]])
+                liste, mehr = s.suche("", "video")
+                self.assertEqual((len(liste), mehr, len(s.suche("", "video", seite=1)[0])), (30, True, 12))
+                self.assertEqual([(t["titel"], t["urheber"]) for t in liste[:2]], [("Der Wald", "2019"), ("Ankunft", "Die Reise S1E2")])
+                self.assertEqual([t["titel"] for a in ("video", "bild", "musik") for t in s.suche("wald", a)[0]], ["Der Wald", "Wald am Morgen", "Waldlied"])
+                self.assertEqual(len(s.suche("", "video", "b1")[0]), 1)
+                bild = ms.vorschau(liste[0])
+                self.assertTrue(bild.stat().st_size > 1000 and "maxWidth=320" in n.anfragen[-1][1])
+                # Ausschnitt: genau, nur dieser Teil, mit Ton
+                p = frisch()
+                t = s.einzelheiten(liste[0])
+                n.gesendet, stand = 0, []
+                m = uebernehmen(p, teil(t, 12.0, 2.0, 1000, p, lambda a, b: stand.append(a)))
+                self.assertTrue(abs(m["dauer"] - 2) < 0.1 and m["hat_ton"], m)
+                self.assertLess(n.gesendet, t["groesse"] * 0.35)      # rund 15 MB braucht jedes Öffnen, egal wie groß der Film ist
+                self.assertEqual((stand == sorted(stand), stand[-1]), (True, 1))
+                grau = lambda datei, ab: subprocess.run(["ffmpeg", "-v", "error", "-ss", str(ab), "-i", datei, "-frames:v", "1", "-vf", "scale=64:36,format=gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+                hier = grau(p.ordner / "medien" / m["datei"], 0.5)
+                fern = [sum(abs(a - b) for a, b in zip(hier, grau(n.film, ab))) for ab in (12.5, 12.0, 13.0, 10.5)]
+                self.assertEqual(min(fern), fern[0], fern)
+                for art, typ in (("bild", "bild"), ("musik", "musik")):
+                    m = uebernehmen(p, teil(s.suche("wald", art)[0][0], None, None, 0, p, lambda *_: None))
+                    self.assertEqual(m["typ"], typ)
+                # Abbruch durch den Benutzer und durch den Server: nichts bleibt liegen
+                vorher = set((p.ordner / "medien").iterdir())
+                def halt(*_):
+                    raise KeyError("halt")
+                with self.assertRaises(KeyError):
+                    uebernehmen(p, teil(t, 1.0, 15.0, 0, p, halt))
+                n.abbruch = t["groesse"] // 3
+                with self.assertRaisesRegex(ms.ServerFehler, "abgebrochen|antwortet nicht"):
+                    uebernehmen(p, teil(t, 2.0, 15.0, 0, p, lambda *_: None))
+                n.abbruch = None
+                self.assertEqual(set((p.ordner / "medien").iterdir()), vorher)
+                with mock.patch.object(umgebung, "frei", return_value=10 ** 6), self.assertRaisesRegex(ms.ServerFehler, "Speicherplatz"):
+                    teil(t, 0, 10, 0, p, None)
+                # Geheimnisse: in keiner Datei, keiner Adresse; nur gelesen
+                for d in (einstellungen.DATEI, *(q for q in umgebung.cache().rglob("*") if q.is_file()), *(q for q in p.ordner.rglob("*.json"))):
+                    inhalt = d.read_bytes()
+                    self.assertFalse(any(g.encode() in inhalt for g in (nb.PASSWORT, nb.ZEICHEN, nb.SCHLUESSEL)), d)
+                for a in n.anfragen + j.anfragen:
+                    self.assertFalse(any(g in a[1] for g in (nb.PASSWORT, nb.ZEICHEN, nb.SCHLUESSEL)) or "Refresh" in a[1] or "Playing" in a[1], a)
+                self.assertEqual({a[1] for a in n.anfragen if a[0] != "GET"}, {"/emby/Users/AuthenticateByName"})
+                with ms.oeffne(t) as b:
+                    import urllib.error
+                    import urllib.request
+                    with self.assertRaises(urllib.error.HTTPError):
+                        urllib.request.urlopen(b.url[:-3])
+                ms.entfernen(e["id"])
+                self.assertFalse(bild.exists() or "medienserver-" + e["id"] in bund or e["id"] in [q["id"] for q in ms.liste()])
+                for _i in range(40):
+                    if any("Logout" in a[1] for a in n.anfragen):
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(any("Logout" in a[1] for a in n.anfragen))
+                rest = ms.server(ms.liste()[0]["id"])
+                n.zu()
+                rest.zu()
+                ab = time.monotonic()
+                with self.assertRaisesRegex(ms.ServerFehler, "antwortet nicht"):
+                    rest.suche("", "video")
+                self.assertLess(time.monotonic() - ab, 11)
+                ms.entfernen(rest.e["id"])
+                e, z, _a = ms.pruefe(j.ort, schluessel=nb.SCHLUESSEL)
+                ms.eintragen(e, z)
+                ms.entferne_alle()
+                self.assertEqual((ms.liste(), bund), ([], {}))
+            finally:
+                j.zu()
+                ms._offen.clear()
+                einstellungen.WERTE.update(alt)
+                einstellungen.setze("medienserver", [])
+
+    def test_immich(self):
+        """Immich: Rechte, Suche, nichts Privates zeigen, Formate; Ort und Gerät kommen nicht ins Projekt."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from liflow import einstellungen, medienserver as ms
+        from liflow.medien import uebernehmen
+        from liflow.serverfenster import teil
+        import medienserver_nachbau as nb
+        bund = {}
+        with tempfile.TemporaryDirectory() as x, mock.patch.object(einstellungen, "geheim", bund.get), mock.patch.object(einstellungen, "setze_geheim", lambda n, w, t="": bund.update({n: w}) if w else bund.pop(n, None)):
+            n = nb.ImmichNachbau(Path(x) / "immich")
+            try:
+                with self.assertRaisesRegex(ms.ServerFehler, "braucht einen API-Schlüssel"):
+                    ms.pruefe(n.ort, "wer", "was")
+                with self.assertRaisesRegex(ms.ServerFehler, "stimmt nicht"):
+                    ms.pruefe(n.ort, schluessel="falsch")
+                alle, n.rechte = n.rechte, ("asset.read", "person.read")
+                with self.assertRaisesRegex(ms.ServerFehler, "Rechte: asset.view, asset.download$"):
+                    ms.pruefe(n.ort, schluessel=nb.IMMICH)
+                n.rechte = alle[:3]
+                e, z, auswahl = ms.pruefe(n.ort, schluessel=nb.IMMICH)
+                for seite in ("/photos", "/photos/", "/albums/1f3c-22", "/search?query=%7B%22a%22%3A1%7D", "/people/pe1?at=i1#x"):
+                    self.assertEqual(ms.pruefe(f"http://{n.ort}{seite}", schluessel=nb.IMMICH)[0]["adresse"], f"http://{n.ort}", seite)
+                self.assertTrue("album.read, person.read" in e["hinweis"] and (e["art"], e["version"], auswahl) == ("immich", "3.2.2", []), e)
+                e = ms.eintragen(e, z)
+                s = ms.server(e["id"])
+                self.assertEqual([b[1] for b in s.bereiche("bild")], ["Favoriten", "Monate", "Archiv"])
+                n.rechte = alle
+                bereiche = {b[1]: b for b in s.bereiche("bild")}
+                self.assertEqual((bereiche["Alben"][2], bereiche["Personen"][2]), ([("a:al1", "Urlaub")], [("p:pe1", "Testperson")]))
+                namen = lambda *a: [t["titel"] for t in s.suche(*a)[0]]
+                liste, mehr = s.suche("", "bild")
+                self.assertEqual(([t["titel"] for t in liste[:3]], mehr), (["Wald", "Handy", "Live"], True))
+                gezeigt = {t for w in ("", "wald", "gesperrt", "papierkorb", "archiviert", "live", "2024") for b in (None, "favoriten", "m:2024-12") for a in ("bild", "video") for t in namen(w, a, b)}
+                self.assertFalse(gezeigt & {"GESPERRT", "PAPIERKORB", "Archiviert"} or (("Live" in namen("live", "video"))), gezeigt)
+                self.assertEqual((namen("", "bild", "archiv"), namen("", "bild", "favoriten"), namen("", "bild", "a:al1"), namen("", "bild", "p:pe1")), (["Archiviert"], ["Wald"], ["Handy"], ["Live"]))
+                self.assertEqual((namen("05.2023", "bild"), namen("", "bild", "m:2024-12"), namen("24.12.2024", "video")), (["Live"], ["Wald", "Handy"], ["Film", "Hochkant"]))
+                for klug in ("kaputt", False):                  # Bilderkennung ausgefallen oder nicht eingerichtet: Dateiname, dann Ort
+                    n.klug = klug
+                    s.__dict__.pop("_klug", None)
+                    self.assertEqual((namen("wald", "bild"), namen("Musterstadt", "video")), (["Wald"], ["Film", "Hochkant"]))
+                bild = ms.vorschau(liste[0])
+                self.assertTrue(bild.stat().st_size > 100)
+                p, seite = frisch(), {}
+                videos = s.suche("", "video")[0]
+                for t in (*liste[:3], *videos, liste[2] | {"nr": liste[2]["bewegung"], "art": "video"}):
+                    if t["art"] == "video":
+                        t = s.einzelheiten(t)
+                    m = uebernehmen(p, teil(t, *((2.0, 1.5) if t["titel"] == "Film" else (None, None)), 0, p, lambda *_: None))
+                    seite[t["titel"], t["art"]] = round(m["seite"], 2), m["typ"]
+                    if t["titel"] == "Film":
+                        self.assertAlmostEqual(m["dauer"], 1.5, delta=0.1)
+                self.assertEqual(seite, {("Wald", "bild"): (0.5, "bild"), ("Handy", "bild"): (1.33, "bild"), ("Live", "bild"): (0.5, "bild"), ("Film", "video"): (1.78, "video"),
+                                         ("Hochkant", "video"): (0.56, "video"), ("Live", "video"): (1.78, "video")})
+                for d in (q for ordner in (p.ordner, bild.parent) for q in ordner.rglob("*") if q.is_file()):
+                    self.assertFalse(any(g in d.read_bytes() for g in (b"GEHEIM", b"+54.1", b"eXIf", b"Exif", nb.IMMICH.encode(), b"Musterstadt")), d)
+                self.assertFalse(any(nb.IMMICH in a[1] for a in n.anfragen))
+                self.assertEqual({a[1] for a in n.anfragen if a[0] != "GET"}, {"/api/search/metadata", "/api/search/smart"})
+                self.assertNotIn(nb.IMMICH, einstellungen.DATEI.read_text())
+                ms.entfernen(e["id"])
+                self.assertFalse(bild.parent.exists() or bund)
+            finally:
+                n.zu()
+                ms._offen.clear()
+                einstellungen.setze("medienserver", [])
+
+    def test_hdr(self):
+        """HDR wird auf normale Helligkeit umgerechnet: Weiß bleibt hell, Mittelgrau mittelgrau. Normale Filme ändern sich nicht."""
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        from liflow.medien import uebernehmen
+        p = frisch()
+        with tempfile.TemporaryDirectory() as x:
+            for kennlinie, nr, weiss in (("smpte2084", 16, 572), ("arib-std-b67", 18, 721), ("bt709", 1, 940)):
+                d = Path(x) / f"{nr}.mp4"
+                farbe = ("bt2020", "bt2020nc") if nr != 1 else ("bt709", "bt709")
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=320x180:d=0.5:r=25", "-vf", f"format=yuv420p10le,geq=lum='if(lt(X,W/2),{weiss},397)':cb=512:cr=512", "-c:v", "libx265",
+                                "-x265-params", f"log-level=error:colorprim={farbe[0]}:transfer={kennlinie}:colormatrix={farbe[1]}:range=limited", d], check=True)
+                m = uebernehmen(p, d)
+                g = subprocess.run(["ffmpeg", "-v", "error", "-i", p.ordner / "medien" / m["datei"], "-frames:v", "1", "-vf", "scale=8:8,format=gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+                self.assertTrue(195 < g[33] and 88 < g[38] < 112, (kennlinie, g[33], g[38]))
+
+    def test_sensible_inhalte(self):
+        """Ab Werk aus; an fragt LiFlow Openverse mit mature=true, den Heimserver mit sensibel=1. Lizenzregeln bleiben, Commons unverändert."""
+        import urllib.parse
+        from unittest import mock
+        from liflow import einstellungen, frei, quellen
+        self.assertFalse(einstellungen.WERTE["sensibel"])
+        adressen = []
+        def antwort(url):
+            adressen.append(url)
+            return {"results": [{"id": "1", "license": "by", "url": "https://x/1.jpg", "source": "flickr"}, {"id": "2", "license": "by-nc", "url": "https://x/2.jpg"}]}
+        def frage(q, art):
+            adressen.clear()
+            liste = frei.suche(q, art)
+            return liste, {urllib.parse.urlsplit(u).hostname: urllib.parse.parse_qs(urllib.parse.urlsplit(u).query) for u in adressen}
+        with mock.patch.dict(einstellungen.WERTE, server="", netz=True), mock.patch.object(quellen, "_json", side_effect=antwort):
+            for art in ("bild", "gif", "musik", "geraeusch"):
+                for an in (False, True, False):
+                    einstellungen.WERTE["sensibel"] = an
+                    liste, wege = frage("s1", art)
+                    if adressen:                        # beim dritten Mal aus dem Tagesspeicher, und zwar aus dem richtigen
+                        self.assertEqual(wege["api.openverse.org"].get("mature"), ["true"] if an else None)
+                        self.assertEqual(wege["api.openverse.org"]["license_type"], ["commercial,modification"])
+                        self.assertNotIn("mature", wege.get("commons.wikimedia.org", {}))
+                    self.assertEqual([t["id"] for t in liste], ["o1"])
+            einstellungen.WERTE["server"] = "https://server.test:8796"
+            pfade = []
+            def anfrage(pfad, **_w):
+                pfade.append(pfad)
+                return mock.Mock(status=200, read=lambda: b"[]", getheader=lambda _n: None)
+            with mock.patch.object(frei, "_anfrage", side_effect=anfrage):
+                for an in (False, True):
+                    einstellungen.WERTE["sensibel"] = an
+                    frei.suche("s2", "bild")
+                with mock.patch.dict(einstellungen.WERTE, {"quellen_aus": ["peertube", "pixabay"], "sensibel": False}):
+                    frei.suche("s2", "bild")
+            self.assertEqual(["sensibel=1" in x for x in pfade], [False, True, False])
+            self.assertTrue(pfade[-1].endswith("&aus=peertube,pixabay") and "aus=" not in pfade[0], pfade)
+
     def test_ausschnitt(self):
         """Nach dem Zuschneiden zeigt der Film genau den Ausschnitt des ganzen Bilds; zurück ergibt wieder denselben Stand."""
         from liflow.medien import Bildquellen

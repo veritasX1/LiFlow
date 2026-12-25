@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installiert LiFlow für den angemeldeten Benutzer (kein Root). Mit „--weg“ wieder entfernen (Aufnahmen bleiben); „--weg --alles“ löscht ohne Frage
-# auch Einstellungen, Zwischenspeicher und den Zugang zum Heimserver.
+# auch Einstellungen, Zwischenspeicher und die Zugänge zu Servern.
 set -e
 cd "$(dirname "$0")"
 D="${XDG_DATA_HOME:-$HOME/.local/share}"; ORT="$D/liflow"; export PYTHONDONTWRITEBYTECODE=1; BIN="$HOME/.local/bin/liflow"; ID=io.github.veritasx1.LiFlow
@@ -68,12 +68,12 @@ if [ "$1" = "--weg" ]; then
     kuerzel aus; rm -rf "$ORT" "$BIN" "$D/applications/$ID.desktop" "$D/icons/hicolor/scalable/apps/$ID.svg"
     alles=$2
     if [ -z "$alles" ] && [ -t 0 ]; then
-        sag "Auch Einstellungen, Zwischenspeicher und den Zugang zum Heimserver löschen? Aufnahmen bleiben. [j/N]"
+        sag "Auch Einstellungen, Zwischenspeicher und die Zugänge zu deinen Servern löschen? Aufnahmen bleiben. [j/N]"
         read -r a || a=
         case "$a" in [jJyYoO]*) alles=--alles;; esac
     fi
     if [ "$alles" = "--alles" ]; then
-        python3 -c 'from liflow import einstellungen; einstellungen.setze_zeichen(None)' 2>/dev/null || sag "Der Zugang im Schlüsselbund ließ sich nicht löschen."
+        python3 -c 'from liflow import einstellungen, medienserver; medienserver.entferne_alle(); einstellungen.setze_zeichen(None)' 2>/dev/null || sag "Der Zugang im Schlüsselbund ließ sich nicht löschen."
         rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/liflow.json" "${XDG_CACHE_HOME:-$HOME/.cache}/liflow"
     fi
     sag "LiFlow entfernt."; exit 0

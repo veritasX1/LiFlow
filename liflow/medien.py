@@ -1,6 +1,9 @@
 """Zusätzliche Medien im Projekt: Bilder, bewegte Bilder, Videos, Musik. Alles wird in den Projektordner übernommen."""
 import json
+import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -16,7 +19,20 @@ class MedienFehler(Exception):
 
 
 def pruefe(datei):
-    aus = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,nb_frames:stream_disposition="
+    return _pruefe(datei)[:4]
+
+
+def hdr_filter(kennlinie):
+    """HDR (PQ und HLG, etwa von Handys und UHD-Filmen) auf normale Helligkeit umrechnen; ohne das wirkt es flau und dunkel."""
+    if kennlinie not in ("smpte2084", "arib-std-b67"):
+        return ""
+    return (f"setparams=color_primaries=bt2020:color_trc={kennlinie}:colorspace=bt2020nc,zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0,"
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p,")
+
+
+def _pruefe(datei):
+    """(Art, Dauer, Ton?, Maße, Helligkeitskennlinie)"""
+    aus = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,nb_frames,color_transfer:stream_disposition="
                           "attached_pic:format=duration,format_name", "-of", "json", str(datei)], capture_output=True, text=True)
     d = json.loads(aus.stdout or "{}")
     spuren = d.get("streams", [])
@@ -34,21 +50,72 @@ def pruefe(datei):
         typ = "musik"
     else:
         raise MedienFehler(tr("Diese Datei enthält weder Bild noch Audio."))
-    return typ, dauer, ton, (bild["width"], bild["height"]) if bild else None
+    return typ, dauer, ton, (bild["width"], bild["height"]) if bild else None, bild.get("color_transfer") if bild else None
+
+
+class Teil:
+    """Datei auf einem Medienserver, davon vielleicht nur ein Ausschnitt. groesse: geschätzte Bytes des Ausschnitts."""
+
+    def __init__(self, bruecke, ab=None, laenge=None, groesse=0, fortschritt=None):
+        self.bruecke, self.ab, self.laenge, self.groesse, self.fortschritt = bruecke, ab, laenge, groesse, fortschritt
 
 
 def uebernehmen(projekt, datei):
     """Datei ins Projekt holen (läuft im Hintergrund) → Angaben für den Clip."""
+    if not isinstance(datei, Teil):
+        return _uebernehmen(projekt, datei)
+    with datei.bruecke as b:
+        vorher = set((projekt.ordner / "medien").glob("*"))
+        try:
+            aus = _uebernehmen(projekt, b.url, datei)
+            if b.fehler:
+                raise b.fehler
+            return aus
+        except BaseException as e:
+            for p in set((projekt.ordner / "medien").glob("*")) - vorher:
+                if p.name.startswith(datei.name):               # nur was dieser Lauf angelegt hat
+                    shutil.rmtree(p) if p.is_dir() else p.unlink(missing_ok=True)
+            if b.fehler and b.fehler is not e:
+                raise b.fehler from e
+            raise
+
+
+def _uebernehmen(projekt, datei, teil=None):
     from .ausgabe import _encoder, hardware_da
-    typ, dauer, ton, masse = pruefe(datei)
+    typ, dauer, ton, masse, kennlinie = _pruefe(datei)
     ordner = projekt.ordner / "medien"
     ordner.mkdir(exist_ok=True)
     name = f"m{time.time_ns() // 1000}"
+    schnitt = ()
+    if teil:
+        teil.name = name
+        if teil.ab is not None:
+            schnitt, dauer = ("-ss", f"{teil.ab:.3f}", "-t", f"{teil.laenge:.3f}"), teil.laenge
 
     def ff(*arg, vor=(), env=None):
-        e = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", *vor, "-i", str(datei), *arg], capture_output=True, text=True, env=env)
-        if e.returncode:
-            raise MedienFehler(tr("Die Datei ließ sich nicht umwandeln: ") + e.stderr.strip()[-200:])
+        befehl = ["ffmpeg", "-v", "error", "-nostdin", "-y", *vor, *schnitt, "-i", str(datei), "-map_metadata", "-1", *arg]        # Ort, Gerät und Titel gehen niemanden etwas an
+        if not teil:
+            e = subprocess.run(befehl, capture_output=True, text=True, env=env)
+            rc, meldung = e.returncode, e.stderr
+        else:
+            with tempfile.TemporaryFile("w+") as f:
+                e = subprocess.Popen([*befehl[:1], "-progress", "pipe:1", "-nostats", *befehl[1:]], stdout=subprocess.PIPE, stderr=f, text=True, env=env)
+                try:
+                    for zeile in e.stdout:                      # kommt etwa jede halbe Sekunde
+                        if (m := re.match(r"out_time_us=(\d+)", zeile)) or zeile.startswith("progress="):
+                            stand = int(m[1]) / 1e6 if m else 0
+                            if m or not dauer:
+                                teil.fortschritt(min(1, stand / dauer) if dauer else 0, teil.groesse)
+                    rc = e.wait()
+                finally:
+                    if e.poll() is None:
+                        e.kill()
+                        e.wait()
+                    e.stdout.close()
+                f.seek(0)
+                meldung = f.read().replace(str(datei), "")
+        if rc:
+            raise MedienFehler(tr("Die Datei ließ sich nicht umwandeln: ") + meldung.strip()[-200:])
     if typ == "musik":
         ziel = name + ".m4a"
         ff("-vn", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2", str(ordner / ziel))
@@ -66,7 +133,7 @@ def uebernehmen(projekt, datei):
     ziel = name + ".mp4"
     env = umgebung.mit_treiber()
     vor, filt, code = _encoder(hardware_da(env), 20)
-    ff("-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='trunc(min(1920,iw*sar)/2)*2':-2,setsar=1," + filt, *code, "-g", "30", "-bf", "0", "-colorspace",
+    ff("-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='trunc(min(1920,iw*sar)/2)*2':-2,setsar=1," + hdr_filter(kennlinie) + filt, *code, "-g", "30", "-bf", "0", "-colorspace",
        "bt709", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(ordner / ziel), vor=vor, env=env)
     _t, dauer, ton, masse = pruefe(ordner / ziel)
     return {"typ": typ, "datei": ziel, "dauer": dauer, "hat_ton": ton, "seite": masse[0] / masse[1], "masse": masse}

@@ -516,7 +516,7 @@ class Inspektor(Gtk.Box):
     def reiter_medien(self, _c, _e):
         self.kopf(tr("Medien"))
         self.knopf(tr("Freie Medien suchen …"), lambda: self.ed.werkzeug("medien"), aendert=False)
-        self.knopf(tr("Medien einsetzen …"), self.ed.eigene_datei, aendert=False)
+        self.knopf(tr("Öffnen …"), self.ed.eigene_datei, aendert=False).set_tooltip_text(tr("Eigene Datei vom Rechner einsetzen"))
         if quellen := self.p.quellen():
             self.trenner()
             self.kopf(tr("Quellen"))
@@ -527,7 +527,7 @@ class Inspektor(Gtk.Box):
     def clip_allgemein(self, c):
         self.trenner()
         if c.get("titel"):
-            self.hinweis(c["titel"])
+            self.hinweis(c["titel"] + (f" · {c['herkunft']}" if c.get("herkunft") else ""))
         if not endlos(c):
             self.regler(tr("Tempo"), c, "tempo", 0.25, 4, MAL, 0.25, weit=(0.1, 16))
             zeile = Gtk.Box()

@@ -125,6 +125,7 @@ class Projekt:
         if daten and daten["fassung"] > FASSUNG:
             raise ValueError(tr("Das Projekt stammt aus einer neueren Fassung von LiFlow."))
         self.zurueck, self.vor = [], []
+        self.benannt = bool(daten and daten.get("benannt"))      # Name und Ort hat der Nutzer bestimmt
         if daten and daten["fassung"] == FASSUNG:
             self.dauer = daten["dauer"]
             self._setze(daten)
@@ -163,7 +164,7 @@ class Projekt:
 
     def unberuehrt(self):
         """Leer angelegt und nie benutzt: kein Clip, keine Marke, nichts verstellt oder umbenannt und keine Datei dazugekommen."""
-        return self.leer and not (self.clips or self.effekte or self.marken) and self.werte == STANDARD and self.ordner.name == self.info.get("name") and \
+        return self.leer and not self.benannt and not (self.clips or self.effekte or self.marken) and self.werte == STANDARD and self.ordner.name == self.info.get("name") and \
             all(d.is_dir() or d.name in ("aufnahme.json", "projekt.json") for d in self.ordner.rglob("*"))
 
     def entferne_unberuehrtes(self):
@@ -375,12 +376,26 @@ class Projekt:
         return self._tausche(self.vor, self.zurueck)
 
     def daten(self):
-        return {"fassung": FASSUNG, "dauer": self.dauer, **self.stand()}
+        return {"fassung": FASSUNG, "dauer": self.dauer, **({"benannt": True} if self.benannt else {}), **self.stand()}
 
     def sichern(self):
+        """Schreibt nur, was sich geändert hat: Das Datum der Datei ist die letzte Bearbeitung."""
+        datei, text = self.ordner / "projekt.json", json.dumps(self.daten(), ensure_ascii=False, indent=1)
+        try:
+            if datei.read_text() == text:
+                return
+        except (OSError, ValueError):
+            pass
         neu = self.ordner / "projekt.json.neu"
-        neu.write_text(json.dumps(self.daten(), ensure_ascii=False, indent=1))
-        neu.replace(self.ordner / "projekt.json")
+        neu.write_text(text)
+        neu.replace(datei)
+
+    def umgezogen(self, ordner):
+        """Das Projekt liegt jetzt dort."""
+        self.ordner = Path(ordner)
+        for n, a in self.aufnahmen.items():
+            a.ordner = self.ordner / "weitere" / str(n) if n else self.ordner
+            a.film = a.ordner / "aufnahme.mp4"
 
     # ---- Zeitachse ----
     @staticmethod

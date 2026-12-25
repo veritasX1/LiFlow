@@ -13,7 +13,7 @@ import hilfe  # noqa: E402
 
 from liflow.i18n import SPRACHE, tr, zahl
 from liflow.app import App  # noqa: E402
-from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
 
 BILDER = Path(os.environ["BILDER"])
@@ -339,7 +339,7 @@ def ablauf(app, ordner):
             m.frage.emit("response", antwort)
             m.frage.force_close()
             yield 500
-            assert netz.called == (antwort == "ja") == einstellungen.WERTE["direkt_gefragt"]
+            assert netz.called == (antwort == "ja") == (einstellungen.WERTE["direkt_gefragt"] == 2)
         n, frage = netz.call_count, m.frage
         m.feld.set_text("wald")
         m.arten.set_active_name("bild")
@@ -348,6 +348,11 @@ def ablauf(app, ordner):
         m.feld.emit("activate")
         yield 500
         assert netz.call_count > n and m.frage is frage and not laden.called
+        n, d = netz.call_count, Einstellungen()         # der Schalter wirkt sofort auf die offene Suche
+        d.sensibel.set_active(True)
+        yield 500
+        assert einstellungen.WERTE["sensibel"] and any("mature=true" in a.args[0] for a in netz.call_args_list[n:]), netz.call_args_list[n:]
+        d.sensibel.set_active(False)
         m.force_close()
         einstellungen.setze("server", "https://server.test:8796")
         with mock.patch.object(frei, "suche", return_value=[]) as s:
@@ -1428,9 +1433,440 @@ def neue_projekte(app):
     foto(app.start, "n5-liste")
 
 
+def sichern_und_oeffnen(app):
+    """Strg+S, Sichern unter …, Öffnen, Letzte Projekte."""
+    from liflow import ablegen, ausgabe, einstellungen, umgebung
+    from liflow.projekt import Projekt
+    ablage = umgebung.ablage()
+    assert "lf." in str(ablage), ablage
+    stick = ablage.parent / "stick"
+    stick.mkdir(parents=True)
+    einstellungen.WERTE["quellen_gefragt"] = True
+    strg, um = Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK
+    gesagt = lambda e: e.meldung.get_title() if e.meldung else None
+    assert "<Control>o" in app.get_accels_for_action("app.waehlen")
+
+    # Name von LiFlow: einmal fragen, dann nur noch bestätigen
+    e = app.neues_projekt()
+    yield 600
+    e.werkzeug("text")
+    e.p.neue_marke(0.5, "Anfang")
+    yield 300
+    alt = e.p.ordner
+    assert e.taste(None, Gdk.KEY_s, 0, strg)
+    d = e.get_visible_dialog()
+    yield 500
+    assert d and d.name.get_text() == alt.name.removesuffix(".liflow") and d.get_response_enabled("ja")
+    foto(e, "s1-frage")
+    d.name.set_text(" ")
+    assert not d.get_response_enabled("ja")
+    d.name.set_text("Mein/Film")
+    d.emit("response", "ja")
+    d.force_close()
+    yield 500
+    assert e.p.ordner == ablage / "Mein-Film.liflow" and e.p.ordner.is_dir() and not alt.exists() and e.titel.get_text() == "Mein-Film"
+    assert gesagt(e) == tr("Gesichert")
+    e.meldung = None
+    e.taste(None, Gdk.KEY_s, 0, strg)
+    assert not e.get_visible_dialog() and gesagt(e) == tr("Gesichert")
+
+    # Menü
+    e.projekt_knopf.popup()
+    yield 600
+    foto(e.projekt_knopf.get_popover(), "s2-menue")
+    e.projekt_knopf.popdown()
+    yield 200
+
+    # Sichern unter …: Kopie auf einem anderen Platz, Original bleibt
+    original, daten = e.p.ordner, (e.p.ordner / "projekt.json").read_bytes()
+    assert e.taste(None, Gdk.KEY_S, 0, strg | um)
+    d = e.get_visible_dialog()
+    yield 400
+    assert not d.get_response_enabled("ja"), "gleicher Name am gleichen Ort"
+    foto(e, "s3-unter")
+    d.setze_ort(original)                               # im Projekt selbst: daneben
+    assert not d.get_response_enabled("ja")
+    d.setze_ort(stick)
+    assert d.get_response_enabled("ja")
+    d.emit("response", "ja")
+    d.force_close()
+    yield from warte_auf(lambda: e.p.ordner.parent == stick, 8000)
+    yield 400
+    assert e.p.ordner == stick / "Mein-Film.liflow" and not e.get_visible_dialog() and gesagt(e) == tr("Gesichert")
+    e.p.neue_marke(1.0, "Nur in der Kopie")
+    e.geaendert()
+    assert (original / "projekt.json").read_bytes() == daten and len(Projekt(e.p.ordner).marken) == 2 and len(Projekt(original).marken) == 1
+
+    # Fehler: Meldung, es geht im bisherigen Projekt weiter
+    from unittest import mock
+    hier = e.p.ordner
+    with mock.patch.object(umgebung, "frei", return_value=5):
+        e.lege_ab(stick / "Voll.liflow", True)
+        yield 700
+    d = e.get_visible_dialog()
+    assert d and d.get_heading() == tr("Sichern fehlgeschlagen") and d.get_body() == tr("Dort ist zu wenig Speicherplatz.")
+    d.force_close()
+    yield 300
+    assert e.p.ordner == hier and sorted(o.name for o in stick.iterdir()) == ["Mein-Film.liflow"]
+
+    # Umzug auf einen anderen Datenträger: kopieren, dann das alte in den Papierkorb
+    echt = Path.rename
+    with mock.patch.object(Path, "rename", lambda a, b: (_ for _ in ()).throw(OSError(18, "")) if a == hier else echt(a, b)), \
+            mock.patch("liflow.editor.in_papierkorb", return_value=True) as korb:
+        e.lege_ab(ablage / "Umzug.liflow", False)
+        yield from warte_auf(lambda: e.p.ordner.parent == ablage, 8000)
+        yield 300
+        assert korb.call_args.args == (hier,) and len(e.p.marken) == 2
+
+    # Schreibend beschäftigt: nichts bewegt sich
+    e.holt = 1
+    e.sichern_unter()
+    assert not e.get_visible_dialog()
+    e.holt = 0
+
+    # Umbenennen: der Export findet die Aufnahme danach noch
+    stand = e.p.daten()
+    e.close()
+    yield 500
+    e = app.oeffne_gewaehltes(str(ablage / "Umzug.liflow" / "medien"), None) if (ablage / "Umzug.liflow/medien").exists() else app.oeffne_gewaehltes(str(ablage / "Umzug.liflow"), None)
+    yield 500
+    assert e and e.p.daten() == stand, "nach dem Öffnen alles wieder da"
+    assert app.oeffne_gewaehltes(str(stick.parent), e) is None and gesagt(e) == tr("Das ist kein Projekt von LiFlow.")
+    e.fuelle_letzte()
+    namen = [e.letzte.get_item_attribute_value(i, "label", None).get_string() for i in range(e.letzte.get_n_items())]
+    assert namen == ["Mein-Film", "Mein-Film"], namen
+    app.activate_action("oeffnen", GLib.Variant("s", str(hier)))
+    yield 500
+    assert len(app.editoren) == 2 and app.editoren[1].p.ordner == hier
+    for x in list(app.editoren):
+        x.close()
+    yield 500
+    app.zeige_start()
+    yield 500
+    assert len(app.start.zeilen) == 3 and str(hier) in einstellungen.WERTE["projekte"]
+    foto(app.start, "s4-start")
+    app.start.close()
+
+    ordner = hilfe.projekt("Lang", schnitt=False)
+    e = app.oeffne(ordner)
+    yield 800
+    e.titel.set_text("Kurz")
+    e.umbenennen()
+    yield 500
+    assert e.p.ordner.name == "Kurz.liflow" and all(a.film.is_file() for a in e.p.aufnahmen.values())
+    ziel = ablage.parent / "umbenannt.mp4"
+    ausgabe.im_eigenen_prozess(e.p, ziel, "720", 30, 30, lambda w: True)
+    assert ziel.stat().st_size > 10000
+    e.close()
+    yield 400
+
+
+def medien(app):
+    """Medienfenster: Quellenzeichen, Quellen einzeln abschalten, Laden abbrechen."""
+    from unittest import mock
+    from liflow import einstellungen, frei, quellen
+    from liflow.medienfenster import Einstellungen, Medienfenster
+    e = app.oeffne(hilfe.projekt("Medien", schnitt=False))
+    yield 800
+    e.set_default_size(1280, 820)
+    einstellungen.setze("direkt_gefragt", 2)
+    farben = iter(("red", "green", "blue", "orange", "purple", "teal"))
+    bilder = []
+    for i, f in enumerate(farben):
+        bilder.append(e.p.ordner.parent.parent / f"b{i}.png")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color={f}:s=320x180", "-frames:v", "1", bilder[-1]], check=True)
+    namen = ("PeerTube (ein.sehr.langer.server.example)", "NASA", "Internet Archive", "Wikimedia Commons", "Openverse (flickr)", "Cleveland Museum of Art")
+    liste = [quellen._treffer(f"t{i}", f"Titel {i}", "Urheber", "CC BY 4.0", n, f"https://x/{i}.mp4", str(bilder[i]), "mp4", 12) for i, n in enumerate(namen)]
+    with mock.patch.object(frei, "suche", side_effect=lambda *a, **k: [dict(t) for t in liste]) as s, mock.patch.object(frei, "vorschau", side_effect=lambda t: t["vorschau"]):
+        m = Medienfenster(e)
+        m.present(e)
+        m.feld.set_text("meer")
+        m.feld.emit("activate")
+        yield 1200
+        foto(e, "m1-quellen")
+        text = lambda w: (([w.get_label()] if isinstance(w, Gtk.Label) else []) + [x for k in kinder(w) for x in text(k)])
+        assert {"PeerTube", "NASA", "Flickr"} <= set(text(m.ergebnis)), text(m.ergebnis)
+        m.arten.set_active_name("musik")
+        m.feld.emit("activate")
+        yield 600
+        foto(e, "m2-musik")
+        n, d = s.call_count, Einstellungen()
+        d.present(e)
+        d.quellen.set_expanded(True)
+        yield 900
+        foto(e, "m3-schalter")
+        zeile = next(w for w in alle(d.quellen) if isinstance(w, Adw.SwitchRow) and w.get_title() == "PeerTube")
+        zeile.set_active(False)
+        yield 400
+        assert einstellungen.WERTE["quellen_aus"] == ["peertube"] and s.call_count == n + 1 and "PeerTube," not in d.netz.get_subtitle()
+        zeile.set_active(True)
+        yield 300
+        assert einstellungen.WERTE["quellen_aus"] == []
+        d.force_close()
+        m.force_close()
+        yield 300
+
+    def langsam(fortschritt):
+        for i in range(200):
+            fortschritt(i / 200, 200_000_000)
+            time.sleep(0.02)
+        return bilder[0]
+    ordner = e.p.ordner / "medien"
+    n, vorher = len(e.p.clips), list(ordner.glob("*"))
+    e.medium_holen(langsam, "Groß")
+    yield 700
+    foto(e, "m4-laden")
+    next(w for w in alle(e) if isinstance(w, Gtk.Button) and w.get_label() == tr("Abbrechen") and w.get_mapped()).emit("clicked")
+    yield 800
+    assert (e.holt, len(e.p.clips), [x for x in ordner.glob("*") if x not in vorher]) == (0, n, []), (e.holt, len(e.p.clips), n, list(ordner.glob("*")))
+    e.medium_holen(lambda _f: bilder[0], "Klein")
+    yield from warte_auf(lambda: len(e.p.clips) == n + 1, 10000)
+    e.close()
+    yield 400
+
+
+def eigene_server(app):
+    """Medienserver: eintragen, Quelle wählen, Gruppen, Ausschnitt einsetzen, entfernen. Alles gegen den Nachbau."""
+    from unittest import mock
+    import medienserver_nachbau as nb
+    from liflow import einstellungen, frei, medienserver, quellen
+    from liflow.medienfenster import Einstellungen, Medienfenster
+    e = app.oeffne(hilfe.projekt("Server", schnitt=False))
+    yield 800
+    e.set_default_size(1280, 860)
+    einstellungen.setze("direkt_gefragt", 2)
+    n, bund = nb.Nachbau(e.p.ordner.parent.parent / "emby", film=90), {}
+    frei_treffer = [quellen._treffer(f"t{i}", f"Frei {i}", "Urheber", "CC BY 4.0", "NASA", f"https://x/{i}.mp4", str(n.foto), "mp4", 12) for i in range(20)]
+    text = lambda w: (([w.get_label()] if isinstance(w, Gtk.Label) and w.get_mapped() else []) + [x for k in kinder(w) for x in text(k)])
+    with mock.patch.object(einstellungen, "geheim", bund.get), mock.patch.object(einstellungen, "setze_geheim", lambda k, w, t="": bund.update({k: w}) if w else bund.pop(k, None)), \
+            mock.patch.object(frei, "suche", side_effect=lambda *a, **k: [dict(t) for t in frei_treffer]) as s, mock.patch.object(frei, "vorschau", side_effect=lambda t: t["vorschau"]):
+        m = Medienfenster(e)
+        m.present(e)
+        yield 400
+        assert not m.wahlknoepfe.get_mapped(), "ohne eigenen Server keine Auswahl"
+        m.force_close()
+        d = Einstellungen()
+        d.present(e)
+        yield 400
+        d.trage_ein()
+        k = d.maske
+        assert not k.knopf.get_sensitive()
+        k.adresse.set_text(n.ort)
+        k.benutzer.set_text("erika.mustermann")
+        k.passwort.set_text("falsch")
+        k.los()
+        yield from warte_auf(lambda: k.knopf.get_sensitive(), 5000)
+        assert "Passwort" in k.meldung.get_label() and k.ergebnis is None or SPRACHE != "de"
+        yield 300
+        foto(e, "e1-falsch")
+        k.passwort.set_text(nb.PASSWORT)
+        k.los()
+        yield from warte_auf(lambda: k.ergebnis, 5000)
+        yield 300
+        foto(e, "e2-verbunden")
+        k.los()
+        yield 500
+        assert [x["name"] for x in medienserver.liste()] == ["Emby"] and nb.ZEICHEN in bund.values()
+        d.trage_ein()                               # zweiter Weg: API-Schlüssel, dann doch nicht
+        k = d.maske
+        k.adresse.set_text(n.ort)
+        k.weg.set_active_name("schluessel")
+        k.schluessel.set_text(nb.SCHLUESSEL)
+        k.los()
+        yield from warte_auf(lambda: k.ergebnis, 5000)
+        yield 300
+        assert k.auswahl.get_visible()
+        foto(e, "e3-schluessel")
+        k.force_close()
+        yield 300
+        assert len(medienserver.liste()) == 1
+        rollen = next(w for w in alle(d) if isinstance(w, Gtk.ScrolledWindow))
+        rollen.get_vadjustment().set_value(1e6)
+        yield 300
+        foto(e, "e4-einstellungen")
+        d.force_close()
+
+        # Medienfenster: Gruppen, dann nur der eigene Server
+        n.langsam = 0.25
+        m = Medienfenster(e)
+        m.present(e)
+        yield 150
+        gruppen = [g for g in kinder(m.ergebnis)]
+        oben = lambda: gruppen[1].compute_bounds(m.ergebnis)[1].get_y()
+        vorher = oben()
+        yield 3000
+        n.langsam = 0.0
+        assert len(gruppen) == 2 and abs(oben() - vorher) < 1 and len(gruppen[0].gesehen) == 4 and not s.called, (len(gruppen), vorher, oben(), gruppen[0].gesehen)
+        m.feld.set_text("wald")
+        m.feld.emit("activate")
+        yield 1200
+        foto(e, "e5-alle")
+        gruppen = [g for g in kinder(m.ergebnis)]
+        assert s.call_count == 1 and gruppen[0].gesehen and len(gruppen[1].gesehen) == 12
+        m.wahlknoepfe.set_active_name(medienserver.liste()[0]["id"])
+        yield 1500
+        assert s.call_count == 1, "nur der eigene Server gewählt: nichts geht ins Internet"
+        assert {a.get_name() for i in range(m.arten.get_n_toggles()) for a in [m.arten.get_toggle(i)]} == {"video", "bild", "musik"}
+        m.feld.set_text("")
+        m.feld.emit("activate")
+        yield 1500
+        foto(e, "e6-emby")
+        g = m.ergebnis.get_first_child()
+        assert len(g.gesehen) == 30 and g.knopf and "Filme" in [k.get_label() for k in kinder(m.themen)]
+        g.knopf.emit("clicked")
+        yield 1200
+        assert len(g.gesehen) == 42 and not g.knopf and s.call_count == 1 and n.hoechstens == 1, (len(g.gesehen), n.hoechstens)
+        m.arten.set_active_name("musik")
+        yield 700
+        foto(e, "e7-musik")
+        z = next(k for k in alle(m.ergebnis) if isinstance(k, Gtk.Button) and k.get_tooltip_text() == tr("Anhören"))
+        z.emit("clicked")
+        yield 900
+        assert m.spieler and m.bruecke and m.bruecke.bytes
+        m.arten.set_active_name("video")
+        yield 900
+        assert not m.spieler and not m.bruecke
+
+        # Ausschnitt
+        clips = len(e.p.clips)
+        next(k for k in alle(m.ergebnis) if isinstance(k, Gtk.Button) and k.has_css_class("kachel")).emit("clicked")
+        yield from warte_auf(lambda: m.ausschnitt.dauer, 5000)
+        x = m.ausschnitt
+        x.felder[0].set_text("0:40")
+        x.lies(0)
+        x.felder[1].set_text("43,5")
+        x.lies(1)
+        assert x.zeiten == [40.0, 43.5], x.zeiten
+        x.felder[1].set_text("quatsch")
+        x.lies(1)
+        assert x.zeiten == [40.0, 43.5]
+        yield from warte_auf(lambda: x.stand == [40.0, 43.5], 8000)
+        yield 300
+        foto(e, "e8-ausschnitt")
+        x.nimm()
+        yield from warte_auf(lambda: len(e.p.clips) == clips + 1, 20000)
+        yield 500
+        c = e.p.clips[-1]
+        assert abs(c["dauer"] - 3.5) < 0.1 and c["herkunft"] == "Emby" and "quelle" not in c and not e.p.quellen(), c
+        foto(e, "e9-eingesetzt")
+        n.zu()                                      # Server weg: verständliche Meldung, freie Medien trotzdem da
+        einstellungen.setze("medienquelle", "alle")
+        medienserver.server(medienserver.liste()[0]["id"]).zu()
+        m = Medienfenster(e)
+        m.present(e)
+        m.feld.set_text("wald")
+        m.feld.emit("activate")
+        yield 1500
+        assert tr("Der Server antwortet nicht.") in text(m.ergebnis) and len(list(kinder(m.ergebnis))[1].gesehen) == 12
+        foto(e, "e10-ausfall")
+        d = Einstellungen()
+        d.present(e)
+        d.entferne(medienserver.liste()[0])
+        yield 300
+        d.frage.emit("response", "ja")
+        d.frage.force_close()
+        yield 500
+        assert not medienserver.liste() and not bund and not m.wahlknoepfe.get_mapped()
+        d.force_close()
+        m.force_close()
+    e.close()
+    yield 400
+
+
+def immich(app):
+    """Immich neben Emby: Maske, Alben, Live-Foto. Alles gegen den Nachbau."""
+    from unittest import mock
+    import medienserver_nachbau as nb
+    from liflow import einstellungen, frei, medienserver
+    from liflow.medienfenster import Einstellungen, Medienfenster
+    e = app.oeffne(hilfe.projekt("Immich", schnitt=False))
+    yield 800
+    e.set_default_size(1280, 860)
+    n, bund = nb.ImmichNachbau(e.p.ordner.parent.parent / "immich", rechte=("asset.read", "asset.view", "asset.download")), {}
+    with mock.patch.object(einstellungen, "geheim", bund.get), mock.patch.object(einstellungen, "setze_geheim", lambda k, w, t="": bund.update({k: w}) if w else bund.pop(k, None)), \
+            mock.patch.object(frei, "suche", return_value=[]) as s:
+        d = Einstellungen()
+        d.present(e)
+        d.trage_ein()
+        k = d.maske
+        yield 400
+        k.adresse.set_text(n.ort)
+        k.name.set_text("Meine Fotos")
+        k.weg.set_active_name("schluessel")
+        yield 300
+        foto(e, "i1-maske")
+        k.schluessel.set_text(nb.IMMICH)
+        k.los()
+        yield from warte_auf(lambda: k.ergebnis, 5000)
+        yield 300
+        assert "album.read" in k.meldung.get_label() and not k.auswahl.get_visible()
+        foto(e, "i2-verbunden")
+        n.rechte = ("all",)
+        k.los()
+        yield 500
+        assert [x["name"] for x in medienserver.liste()] == ["Meine Fotos"] and "hinweis" not in medienserver.liste()[0]
+        d.force_close()
+        einstellungen.setze("medienquelle", medienserver.liste()[0]["id"])
+        m = Medienfenster(e)
+        m.present(e)
+        m.arten.set_active_name("bild")
+        yield 1800
+        foto(e, "i3-fotos")
+        g = m.ergebnis.get_first_child()
+        assert len(g.gesehen) >= 25 and g.knopf and not s.called
+        alben = next(w for w in kinder(m.themen) if isinstance(w, Gtk.MenuButton) and w.get_label() == tr("Alben"))
+        alben.popup()
+        yield 600
+        foto(e, "i4-alben")
+        next(w for w in alle(alben.get_popover()) if isinstance(w, Gtk.ListBoxRow)).activate()
+        yield 900
+        assert len(m.ergebnis.get_first_child().gesehen) == 1
+        m.feld.set_text("live")
+        next(w for w in kinder(m.themen) if isinstance(w, Gtk.Button) and w.get_label() == tr("Neueste")).emit("clicked")
+        m.feld.set_text("live")
+        m.feld.emit("activate")
+        yield 1000
+        clips = len(e.p.clips)
+        next(w for w in alle(m.ergebnis) if isinstance(w, Gtk.Button) and w.has_css_class("kachel")).emit("clicked")
+        yield 500
+        foto(e, "i5-live")
+        m.frage.emit("response", "bewegung")
+        m.frage.force_close()
+        yield from warte_auf(lambda: len(e.p.clips) == clips + 1, 20000)
+        assert e.p.clips[-1]["art"] == "video" and e.p.clips[-1]["herkunft"] == "Meine Fotos" and not s.called
+        yield 400
+        foto(e, "i6-eingesetzt")
+        medienserver.entfernen(medienserver.liste()[0]["id"])
+        assert not bund
+    n.zu()
+    e.close()
+    yield 400
+
+
+def kinder(w):
+    k = w.get_first_child()
+    while k:
+        yield k
+        k = k.get_next_sibling()
+
+
+def alle(w):
+    yield w
+    for k in kinder(w):
+        yield from alle(k)
+
+
 def main():
+    if os.environ.get("ABLAUF") == "immich":
+        laufe(immich)
+    if os.environ.get("ABLAUF") == "server":
+        laufe(eigene_server)
+    if os.environ.get("ABLAUF") == "medien":
+        laufe(medien)
     if os.environ.get("ABLAUF") == "neu":
         laufe(neue_projekte)
+    if os.environ.get("ABLAUF") == "ablage":
+        laufe(sichern_und_oeffnen)
     ordner = Path(os.environ["PROJEKT"]) if os.environ.get("PROJEKT") else hilfe.projekt(tr("Fenster"))
     laufe(lambda app: ablauf(app, ordner))
 
