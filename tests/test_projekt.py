@@ -13,7 +13,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve
 import hilfe  # noqa: E402
 
 from liflow import ausgabe, bewegung  # noqa: E402
-from liflow.projekt import Projekt  # noqa: E402
+from liflow.projekt import Projekt, wert  # noqa: E402
 
 ALT = hilfe.projekt("Alt")
 NEU = hilfe.projekt("Neu", schnitt=False)
@@ -300,6 +300,81 @@ class Spuren(unittest.TestCase):
         self.assertAlmostEqual(x, 0.5 * p.aufnahme_b)
         p.zuschneiden_roh(None)
         self.assertEqual(verlauf(), soll)
+
+    def test_keyframe_haelt_alles(self):
+        """Ein Keyframe gilt für alle beweglichen Werte; das Auffüllen ändert den Verlauf nicht, auch nicht mitten in einer Kurve."""
+        p = frisch()
+        m = self.finde(p, "film")
+        p.schreibe(m, "kontrast", 1.2, 1.0)                 # ohne Keyframes weiter der ganze Clip
+        self.assertEqual((m["kontrast"], "kf" in m), (1.2, False))
+        # Der gemeldete Fall: Raute bei 1 s, dann bei 3 s Größe und Position ändern
+        p.halte(m, 1.0)
+        self.assertEqual(set(m["kf"]), p.beweglich(m))
+        p.schreibe(m, "groesse", 0.9, 3.0)
+        p.schreibe(m, "x", 0.8, 3.0)
+        w = lambda t, n: p.zur_zeit(m, t)[n]
+        self.assertEqual([(w(t, "x"), w(t, "groesse"), w(t, "kontrast")) for t in (0, 1, 3, 5)], [(0.5, 1.0, 1.2)] * 2 + [(0.8, 0.9, 1.2)] * 2)
+        self.assertTrue(0.5 < w(2, "x") < 0.8 and {len(k) for k in m["kf"].values()} == {2})
+        # altes Projekt: jeder Wert hat andere Stellen und Kurven, manche gar keine
+        eigen = [0.2, -0.5, 0.8, 1.5]
+        for k in (*bewegung.KURVEN, eigen):
+            if k == "eigen":
+                continue
+            m = p.neues_medium(0, {"typ": "bild", "datei": "b.png", "seite": 4 / 3, "titel": "B"})
+            for n, a, b, c in (("x", 0.2, 0.8, 0.5), ("deckkraft", 0.0, 1.0, 0.3), ("groesse", 0.4, 0.4, 0.9)):
+                for t, v in zip({"x": (0.5, 2.5, 4), "deckkraft": (1, 3, 3.5), "groesse": (0.2, 1.7, 4.4)}[n], (a, b, c)):
+                    bewegung.setze(m, n, t, v, k)
+            zeiten = [i / 40 for i in range(200)]
+
+            def verlauf():
+                return [[wert(p.zur_zeit(m, t), n) for n in sorted(p.beweglich(m))] for t in zeiten]
+
+            def gleich(a, b):
+                self.assertLess(max(abs(u - v) for x, y in zip(a, b) for u, v in zip(x, y)), 1e-9, k)
+            soll, alt = verlauf(), copy.deepcopy(m)
+            p.halte(m)
+            p.halte(m, 2.1, 2.2, 2.15)
+            gleich(verlauf(), soll)
+            self.assertEqual({len(v) for v in m["kf"].values()}, {12})
+            for t in (2.2, 2.1, 2.15):                      # wieder löschen setzt die Teile zusammen
+                for n in list(m["kf"]):
+                    bewegung.loesche(m, n, t)
+            gleich(verlauf(), soll)
+            json.dumps(m)
+            # Kopieren samt Verlauf
+            kopie = bewegung.kopiere(m, bewegung.zeiten(m), 1.0)
+            z = {**alt, "kf": {}}
+            for n, liste in kopie.items():
+                bewegung.fuege_ein(z, n, [(0.2 + d, v, c) for d, v, c in liste])
+            m, z = z, m
+            gleich(verlauf(), soll)
+            # ein anderer Wert mitten in der Bewegung lässt die übrigen in Ruhe
+            m.clear()
+            m.update(copy.deepcopy(alt))
+            p.schreibe(m, "dreh", 30, 2.0)
+            i = sorted(p.beweglich(m)).index("dreh")
+            gleich([x[:i] + x[i + 1:] for x in verlauf()], [x[:i] + x[i + 1:] for x in soll])
+            self.assertEqual(p.zur_zeit(m, 2.0)["dreh"], 30)
+            # verschieben nimmt alle Werte mit
+            stelle = min(bewegung.zeiten(m), key=lambda t: abs(t - 2))
+            bewegung.verschiebe(m, dict(m), [stelle], 0.2)
+            self.assertTrue(all(bewegung.bei(m, n, stelle + 0.2) and not bewegung.bei(m, n, stelle) for n in m["kf"]))
+        # der letzte Keyframe hinterlässt seinen Stand
+        for t in bewegung.zeiten(m):
+            stand = p.zur_zeit(m, t)
+            for n in list(m["kf"]):
+                bewegung.loesche(m, n, t)
+        self.assertEqual(("kf" in m, m["x"], m["dreh"]), (False, stand["x"], stand["dreh"]))
+        # Effekt und Farbe
+        e = p.neuer_effekt("zoom", 1)
+        p.halte(e, e["von"])
+        p.schreibe(e, "faktor", 3, p.stellen(e, e["bis"])[0])
+        self.assertEqual({n: len(v) for n, v in e["kf"].items()}, {"faktor": 2, "x": 2, "y": 2})
+        t = p.neuer_untertitel(0.5)
+        p.halte(t, 0.0)
+        self.assertNotIn("grundfarbe", t["kf"])             # richtet sich weiter nach der Schrift
+        p.schreibe(t, "grundfarbe", "#ff0000", 1.5)
+        self.assertEqual([k["w"] for k in t["kf"]["grundfarbe"]], ["#000000", "#ff0000"])
 
     def test_keyframes_im_bild(self):
         """Position, Deckkraft und Drehung im gezeichneten Bild gleich einem Clip mit festen Werten."""

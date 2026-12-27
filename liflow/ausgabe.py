@@ -37,8 +37,8 @@ def _tempo(tempo):
 def _lautstaerke(c):
     """volume-Filter für einen Clip; mit Keyframes folgt er der Kurve in Schritten von 5 ms."""
     liste = c.get("kf", {}).get("laut")
-    if not liste:
-        return f"volume={c['laut']:.3f}"
+    if not liste or all(k["w"] == liste[0]["w"] for k in liste):       # auch, wenn sich nur das Bild bewegt
+        return f"volume={liste[0]['w'] if liste else c['laut']:.3f}"
     p = [((t - c["von"]) / c["tempo"], w) for t, w in bewegung.strecken(liste, "laut")]
     teile = [f"lt(t,{p[0][0]:.4f})*{p[0][1]:.4f}", f"gte(t,{p[-1][0]:.4f})*{p[-1][1]:.4f}"]
     for (a, v), (b, w) in zip(p, p[1:]):

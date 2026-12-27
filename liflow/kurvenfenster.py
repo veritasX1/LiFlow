@@ -167,11 +167,14 @@ class Kurvenwahl(Gtk.Box):
         self.set_visible(self.e is not None)
         if not self.e:
             return
-        einzeln = {}
+        einzeln, ruhig = {}, []                             # zur Wahl steht, was sich bewegt; „Alle Werte“ gilt auch für den Rest
         for n, liste in self.e["kf"].items():
             if len(liste) > 1:
-                einzeln.setdefault(WERTE[n], []).append(n)
-        gruppen = ([(tr("Alle Werte"), [n for v in einzeln.values() for n in v])] if len(einzeln) > 1 else []) + sorted(einzeln.items())
+                if any(k["w"] != liste[0]["w"] for k in liste):
+                    einzeln.setdefault(WERTE[n], []).append(n)
+                else:
+                    ruhig.append(n)
+        gruppen = [(tr("Alle Werte"), [n for v in einzeln.values() for n in v] + ruhig)] + (sorted(einzeln.items()) if len(einzeln) > 1 else [])
         self.still = True
         if gruppen != self.gruppen:
             alt = self.gruppen and self.gruppen[min(self.fuer.get_selected(), len(self.gruppen) - 1)][0]
@@ -185,7 +188,7 @@ class Kurvenwahl(Gtk.Box):
         orte = [self.ed.p.stellen(self.e, k["t"]) for k in (a, b)]
         zeiten = [zahl(f"{o[0]:.1f}") for o in orte if o]
         self.titel.set_label(tr("Kurve {value}–{value2} s", value=zeiten[0], value2=zeiten[1]) if len(zeiten) == 2 and len(nummern) == 1 else tr("Kurve"))
-        k = a["k"]
+        k = bewegung.rein(a["k"])
         self.wahl.set_selected(list(KURVEN).index(k if isinstance(k, str) else "eigen"))
         if self.verlauf.griff is None:
             self.verlauf.zeige(k)
@@ -199,7 +202,7 @@ class Kurvenwahl(Gtk.Box):
         if k == "eigen":                                    # beginnt mit dem jetzigen Verlauf
             k = list(self.verlauf.griffe() or GRIFFE["sanft"])
         z = self.ziele(self.namen())
-        if all(self.e["kf"][n][i]["k"] == k for n, nummern in z.items() for i in nummern):
+        if all(bewegung.rein(self.e["kf"][n][i]["k"]) == k for n, nummern in z.items() for i in nummern):
             return                                          # die Liste meldet manche Wahl zweimal
         self.ed.halt()
         self.ed.p.merken()

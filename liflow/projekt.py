@@ -70,6 +70,11 @@ def wert(c, name):
     return c[name] if name in c else vorgabe(c, name)
 
 
+def kontrast(schrift):
+    """Hintergrundfarbe eines Texts, solange keine gewählt ist."""
+    return "#000000" if sum(int(schrift[i:i + 2], 16) for i in (1, 3, 5)) > 1.5 * 255 else "#ffffff"
+
+
 def endlos(c):
     """Ohne eigene Länge, beliebig dehnbar: Texte, Bilder und Standbilder."""
     return c["art"] in ENDLOS or "still" in c
@@ -442,15 +447,33 @@ class Projekt:
         return e["von"] if q is None else max(e["von"], min(e["bis"], q))
 
     def schreibe(self, e, name, v, t):
-        """Wert ändern. Hat er Keyframes, betrifft das den an der Stelle t, sonst den ganzen Clip oder Effekt."""
-        if name in e.get("kf", {}):
+        """Wert ändern. Hat der Clip oder Effekt Keyframes, betrifft das den an der Stelle t, sonst alles von Anfang bis Ende."""
+        if self.bewegt(e, name):
+            self.halte(e, auch=(name,))
             bewegung.setze(e, name, self.schreibstelle(e, t), v)
+            self.halte(e)
         else:
             e[name] = v
             if e.get("untertitel") and name not in EIGENES:
                 for c in self.clips:
                     if c.get("untertitel") and not c.get("fest"):
                         c[name] = v
+
+    def bewegt(self, e, name):
+        """Gehört eine Änderung dieses Werts in einen Keyframe?"""
+        return "kf" in e and (name in e["kf"] or name in self.beweglich(e))
+
+    def halte(self, e, *stellen, auch=()):
+        """Jeder Keyframe hält alle beweglichen Werte fest: Was an den vorhandenen und den genannten Stellen fehlt, kommt mit dem Stand
+        dazu, der dort gilt. Am Bild ändert das nichts. Eine Hintergrundfarbe, die sich nach der Schrift richtet, bleibt frei, außer in auch."""
+        namen = [n for n in bewegung.BEWEGLICH if n in self.beweglich(e)]
+        for q in (*bewegung.zeiten(e), *stellen):
+            for n in namen:
+                w = wert(e, n) if "spur" in e else e[n]
+                if w is None and n in auch:
+                    w = kontrast(bewegung.aktuell(e, q)["farbe"])
+                if w is not None or n in e.get("kf", {}):
+                    bewegung.halte(e, n, q, w)
 
     def stellen(self, e, q):
         """Wo eine Zeit des Clips oder Effekts auf der Zeitachse liegt; ein Effekt kann mehrfach vorkommen."""
@@ -475,11 +498,6 @@ class Projekt:
         elif art in BILDER:
             namen |= {"groesse", "zl", "zr", "zo", "zu", "ecken", "s_deck", "s_weich", "s_abstand", "saettigung", "helligkeit", "kontrast", "unscharf"}
         return namen | ({"laut"} if art in ("ton", "mikrofon", "video", "musik") else set())
-
-    @classmethod
-    def hauptwerte(cls, e):
-        """Was der Knopf „Bewegung“ gleich mitnimmt; alles Übrige kommt dazu, sobald man es am Ende der Bewegung ändert."""
-        return [n for n in ("x", "y", "groesse", "b", "h", "dreh", "deckkraft", "laut", "faktor", "radius", "dunkel") if n in cls.beweglich(e)]
 
     def effekte_bei(self, q):
         """Alle Effekte mit ihren Werten zur Aufnahmezeit q."""
@@ -1029,7 +1047,9 @@ class Projekt:
         n = {k: c[k] for k in ("ab", "von", "bis", "tempo", "dauer", "datei", "titel", "laut", "rueck", "quelle") if k in c}
         n.update(nr=self.neue_nr(), art="musik", gruppe=gruppe, ein=0.0, aus=0.0, aus_art="blende", aus_video=True)
         if liste := c.get("kf", {}).get("laut"):
-            n["kf"] = {"laut": liste}
+            n["laut"] = liste[0]["w"]
+            if any(k["w"] != n["laut"] for k in liste):     # sonst hielten die Keyframes die Lautstärke nur fest
+                n["kf"] = {"laut": liste}
             c["kf"] = {k: v for k, v in c["kf"].items() if k != "laut"}
             if not c["kf"]:
                 del c["kf"]

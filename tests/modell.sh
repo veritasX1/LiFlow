@@ -1,7 +1,8 @@
 #!/bin/sh
 # Modelltests in zwei Prozessen nebeneinander: Export und alles Übrige
 cd "$(dirname "$0")" || exit 1
-TMPDIR=$(mktemp -d /tmp/liflow-test-XXXX); export TMPDIR        # /tmp liegt oft im Arbeitsspeicher: auch nach einem Abbruch leeren
+ABLAGE=${XDG_CACHE_HOME:-$HOME/.cache}; mkdir -p "$ABLAGE"
+TMPDIR=$(mktemp -d "$ABLAGE/liflow-test-XXXX"); export TMPDIR   # nicht nach /tmp: das liegt oft im Arbeitsspeicher und ist schnell voll
 ende() { [ -n "$eins$zwei" ] && { kill $eins $zwei; wait $eins $zwei; } 2>/dev/null; rm -rf "$TMPDIR"; }
 trap ende EXIT; trap 'exit 143' INT TERM
 A="-k test_ausgabe -k test_ton_in -k test_bildwerte -k test_keyframes_im_bild -k test_keyframes_laut -k test_ausschnitt"

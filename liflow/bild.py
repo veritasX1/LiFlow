@@ -11,7 +11,7 @@ from gi.repository import Pango, PangoCairo  # noqa: E402
 
 from .i18n import tr
 from .bewegung import kurve  # noqa: E402
-from .projekt import BLENDE, RICHTUNGEN, STRICHE, einpassen, wert  # noqa: E402
+from .projekt import BLENDE, RICHTUNGEN, STRICHE, einpassen, kontrast, wert  # noqa: E402
 
 RAMPE = 0.7
 
@@ -401,8 +401,7 @@ def zeichne_text(cr, e, B, H, a):
                 a *= weich(zeit / max(1e-6, min(BLENDE, wert(e, f"tb_{seite}_dauer") * kurz)))
     if e["grund"]:
         rundeck(cr, x, y, b, h, e["groesse"] * H * 0.35)
-        von_selbst = "#000000" if sum(farbe(e["farbe"])[:3]) > 1.5 else "#ffffff"
-        cr.set_source_rgba(*farbe(wert(e, "grundfarbe") or von_selbst, wert(e, "grunddeck") * a))
+        cr.set_source_rgba(*farbe(wert(e, "grundfarbe") or kontrast(e["farbe"]), wert(e, "grunddeck") * a))
         cr.fill()
     if wert(e, "linie"):
         d = e["groesse"] * H * 0.11

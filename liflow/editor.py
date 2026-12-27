@@ -59,7 +59,6 @@ class Editor(Adw.ApplicationWindow):
         self.mehr = []                      # Nummern weiterer gewählter Clips
         self.bereich = None                 # (Anfang, Ende) zwischen I und O
         self.kopiert = None                 # aus Strg+C: ("rauten", {…}) oder ("clips", [Clips], gewählter Clip)
-        self.strecke = None                 # (Nummer, Anfang, Ende) der gerade angelegten Bewegung
         self.kurve_fuer = None              # zuletzt gewählter Wert im Kurvenabschnitt
         self.quelle = 0.0                   # Aufnahmezeit an der Abspielposition, None ohne Aufnahme
         self.letzte_aenderung = None
@@ -441,8 +440,6 @@ class Editor(Adw.ApplicationWindow):
             self.neu_zeichnen()
         neu = was != self.auswahl
         self.auswahl, self.rauten, self.mehr = was, sorted(rauten), list(mehr)
-        if neu:
-            self.strecke = None
         if neu and was and was[0] == "effekt" and not self.spieler.laeuft:      # an den Effekt springen, wenn man ihn nicht sieht
             e = self.p.effekt(was[1])
             wo = self.p.abschnitte(e["von"], e["bis"])
@@ -961,18 +958,17 @@ class Editor(Adw.ApplicationWindow):
             self.melde(tr("Wähle einen Clip am Abspielzeiger."))
 
     def raute(self, e, werte):
-        """Keyframe an der Abspielposition setzen oder, wenn dort einer ist, löschen. werte: {Name: Wert}"""
+        """Keyframe mit allen Werten an der Abspielposition setzen oder, wenn dort einer ist, löschen. werte: Namen, die auf jeden Fall dazugehören"""
         if not self.frei(e):
             return
         self.halt()
         self.p.merken()
         q = self.p.schreibstelle(e, self.spieler.t)
-        if any(bewegung.bei(e, n, q) for n in werte):
-            for n in werte:
+        if da := [n for n in e.get("kf", {}) if bewegung.bei(e, n, q)]:
+            for n in da:
                 bewegung.loesche(e, n, q)
         else:
-            for n, w in werte.items():
-                bewegung.setze(e, n, q, w)
+            self.p.halte(e, q, auch=werte)
         self.rauten = []
         self.geaendert()
 
@@ -990,13 +986,14 @@ class Editor(Adw.ApplicationWindow):
         b = min(e["bis"], q + tempo)                        # eine Sekunde, am Ende des Clips kürzer
         a = max(e["von"], min(q, b - 0.25 * tempo))
         self.halt()
-        jetzt = {n: wert(p.zur_zeit(e, self.spieler.t), n) if "spur" in e else p.zur_zeit(e, self.spieler.t)[n] for n in ziel or p.hauptwerte(e)}
         p.merken()
-        for n, w in jetzt.items():
-            bewegung.beginne(e, n, a, b, w)
+        jetzt = p.zur_zeit(e, self.spieler.t)
+        p.halte(e, a, b)
+        for n in e["kf"]:
+            bewegung.beginne(e, n, a, b, wert(jetzt, n) if "spur" in e else jetzt[n])
             if n in ziel:
                 bewegung.setze(e, n, b, ziel[n])
-        self.strecke, self.kurve_fuer = (e["nr"], a, b), None
+        self.kurve_fuer = None
         self.rauten = [b]
         self.springe(e, b)
         self.geaendert()
@@ -1014,6 +1011,8 @@ class Editor(Adw.ApplicationWindow):
     def rauten_kopieren(self):
         e = self.gewaehlter()
         if e and self.rauten:
+            e = dict(e)
+            self.p.halte(e)
             self.kopiert = "rauten", bewegung.kopiere(e, self.rauten, e.get("tempo", 1.0))
             self.melde(tr("Keyframe kopiert.") if len(self.rauten) == 1 else tr("{count} Keyframes kopiert.", count=len(self.rauten)))
 
@@ -1033,8 +1032,11 @@ class Editor(Adw.ApplicationWindow):
         if not self.frei(e):
             return
         self.p.merken()
-        for x in neu:
-            bewegung.setze(e, *x)
+        namen = {n: 0 for n, *_x in neu}
+        self.p.halte(e, auch=namen)
+        for name in namen:
+            bewegung.fuege_ein(e, name, [x[1:] for x in neu if x[0] == name])
+        self.p.halte(e)
         self.rauten = [t for t in bewegung.zeiten(e) if any(abs(t - x[1]) < bewegung.GLEICH for x in neu)]
         self.geaendert()
 
@@ -1099,7 +1101,7 @@ class Editor(Adw.ApplicationWindow):
             self.melde(tr("Der Clip ist gesperrt."))
             self.inspektor.folge()
             return
-        bewegt = name in ziel.get("kf", {})
+        bewegt = self.p.bewegt(ziel, name)
         if bewegt:                              # die Abspielposition bestimmt, welcher Keyframe gemeint ist
             self.halt()
         jetzt = self.p.zur_zeit(ziel, self.spieler.t) if bewegt else ziel
@@ -1110,10 +1112,6 @@ class Editor(Adw.ApplicationWindow):
         if not self.letzte_aenderung or self.letzte_aenderung[0] != marke or jetzt - self.letzte_aenderung[1] > 1500000:
             self.p.merken()                 # ein Zug am Regler = ein Schritt beim Widerrufen
         self.letzte_aenderung = marke, jetzt
-        s, q = self.strecke, self.p.schreibstelle(ziel, self.spieler.t) if "nr" in ziel else None
-        if s and not bewegt and ziel.get("nr") == s[0] and abs(q - s[2]) < bewegung.GLEICH and name in self.p.beweglich(ziel) and \
-                (alt := self.inspektor.jetzt(ziel, name)) is not None:
-            bewegung.beginne(ziel, name, s[1], s[2], alt)   # am Ende einer neuen Bewegung bewegt sich auch dieser Wert mit
         if name == "tempo":
             self.p.tempo_roh(ziel, wert)
         else:

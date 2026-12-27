@@ -20,15 +20,21 @@ BILDER = Path(os.environ["BILDER"])
 assert "lf." in os.environ["WAYLAND_DISPLAY"], "nur in der unsichtbaren Sitzung"
 
 
-def foto(w, name):
+def zeichnung(w):
+    """(Knoten, Breite, Höhe) des Fensters oder eines Teils davon."""
     for _i in range(200):                               # ohne Aufbau des Fensters gibt es noch nichts zu zeichnen
         b, h = w.get_width(), w.get_height()
         s = Gtk.Snapshot()
         Gtk.WidgetPaintable.new(w).snapshot(s, b, h)
         if knoten := s.to_node():
-            break
+            return knoten, b, h
         GLib.MainContext.default().iteration(False)
         time.sleep(0.01)
+    raise AssertionError("zwei Sekunden lang nichts zu zeichnen")
+
+
+def foto(w, name):
+    knoten, b, h = zeichnung(w)
     t = w.get_native().get_renderer().render_texture(knoten, Graphene.Rect().init(0, 0, b, h))
     t.save_to_png(str(BILDER / f"{name}.png"))
     return t
@@ -123,10 +129,9 @@ def ablauf(app, ordner):
 
     def pruefe_gleich(t):
         """Die Vorschau zeigt dasselbe wie der Export in derselben Größe."""
+        knoten = zeichnung(lw)[0]
         X, Y, B, H = lw.kasten()
-        s = Gtk.Snapshot()
-        Gtk.WidgetPaintable.new(lw).snapshot(s, lw.get_width(), lw.get_height())
-        vor = e.get_renderer().render_texture(s.to_node(), Graphene.Rect().init(X, Y, int(B), int(H)))
+        vor = e.get_renderer().render_texture(knoten, Graphene.Rect().init(X, Y, int(B), int(H)))
         laden = Gdk.TextureDownloader.new(vor)
         laden.set_format(Gdk.MemoryFormat.B8G8R8X8)
         a, zeile = laden.download_bytes()
@@ -1030,8 +1035,7 @@ def ablauf(app, ordner):
     assert abs(e.spieler.t - ab - 0.5) < 1e-6
     feld(tr("Größe")).raute.danach.emit("clicked")
     assert abs(e.spieler.t - ab - 1.5) < 1e-6
-    ort = next(k for k in ins.rauten if k.namen == ("x", "y"))
-    ort.knopf.emit("clicked")
+    assert set(m["kf"]) == p.beweglich(m) and all(len(k) == 2 for k in m["kf"].values()) and all(r.stand[2] for r in ins.rauten)   # hält alles fest
     e.gehe(ab + 0.5)
     x, y, b, h = lw.rechteck("clip", lw.gewaehlt()[1])
     x0 = p.zur_zeit(m, e.spieler.t)["x"]
@@ -1079,7 +1083,7 @@ def ablauf(app, ordner):
     ku = ins.kurve
     from liflow.bewegung import KURVEN
     namen = [g[0] for g in ku.gruppen]
-    assert ku.get_visible() and namen[0] == tr("Alle Werte") and sorted(namen[1:]) == sorted([tr("Größe"), tr("Position")]), namen
+    assert ku.get_visible() and namen[0] == tr("Alle Werte") and set(ku.gruppen[0][1]) == set(m["kf"]) and sorted(namen[1:]) == sorted([tr("Größe"), tr("Position")]), namen
     n1 = len(p.zurueck)
     ku.wahl.set_selected(list(KURVEN).index("linear"))
     assert {n: v[0]["k"] for n, v in m["kf"].items()} == dict.fromkeys(m["kf"], "linear") and len(p.zurueck) == n1 + 1, (m["kf"], len(p.zurueck) - n1, e.rauten)
@@ -1145,15 +1149,15 @@ def ablauf(app, ordner):
     n1 = len(p.zurueck)
     assert not ins.bewegen[1].get_sensitive()
     ins.bewegen[0].emit("clicked")
-    assert abs(e.spieler.t - 1.4) < 1e-6 and len(p.zurueck) == n1 + 1 and set(v["kf"]) == {"x", "y", "groesse", "dreh", "deckkraft"}, v["kf"]
+    assert abs(e.spieler.t - 1.4) < 1e-6 and len(p.zurueck) == n1 + 1 and set(v["kf"]) == p.beweglich(v), v["kf"]
     feld(tr("Größe")).setze(2.0)
-    feld(tr("Sättigung")).setze(0.2)                            # gehört nicht zu den Hauptwerten und bewegt sich trotzdem mit
+    feld(tr("Sättigung")).setze(0.2)
     assert [(round(k["t"] - v["von"], 3), k["w"]) for k in v["kf"]["groesse"]] == [(0.4, 1.0), (1.4, 2.0)], v["kf"]["groesse"]
     assert [(round(k["t"] - v["von"], 3), k["w"]) for k in v["kf"]["saettigung"]] == [(0.4, 1.0), (1.4, 0.2)], v["kf"]["saettigung"]
     yield 200
     foto(e, "24-bewegung")
     assert not ins.kurve.klappe.get_expanded()
-    assert ins.kurve.namen()[:2] == ["x", "y"] and len(ins.kurve.namen()) == 6 and ins.get_width() <= 350, (ins.kurve.namen(), ins.get_width())
+    assert ins.kurve.namen()[:2] == ["groesse", "saettigung"] and set(ins.kurve.namen()) == p.beweglich(v) and ins.get_width() <= 350, (ins.kurve.namen(), ins.get_width())
     e.gehe(1.6)
     ins.bewegen[1].emit("clicked")
     assert [k["w"] for k in v["kf"]["groesse"]] == [1, 2, 2, 1] and [k["w"] for k in v["kf"]["saettigung"]] == [1, 0.2, 0.2, 1]

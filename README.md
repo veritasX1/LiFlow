@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.en.md) · [Français](README.fr.md)
 
-Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.2.4.
+Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.2.5.
 
 ![Schnittfenster mit Vorschau und Spuren](docs/bilder/schnitt-de.png)
 
@@ -20,7 +20,7 @@ Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland)
 - **Textanimation:** Aufbau- und Abbau-Animation zeichen-, wort- oder zeilenweise, mit Richtung, Dauer, Abstand, Überlappung und Kurventyp.
 - **Bild:** spiegeln, weichzeichnen und einen einfarbigen Hintergrund entfernen (Chromakey: Grün, Blau, Weiß oder Schwarz).
 - **Übergänge:** Kreuzüberblendung, Schieben, Wischen, über Schwarz: zwei Clips einer Spur überlappen lassen oder in der Leiste rechts bzw. per Rechtsklick wählen; Dauer am Griff ziehen, Audio blendet mit.
-- **Video-Aktionen:** Keyframes für alle Bildwerte, Lautstärke und Effekte (Raute neben dem Wert), mit wählbarem oder benutzerdefiniertem Kurventyp. „Video-Aktion“ (B) setzt Anfang und Ende auf einmal, „SnapBack-Aktion“ führt zum vorigen Stand.
+- **Video-Aktionen:** Keyframes für alle Bildwerte, Lautstärke und Effekte (Raute neben dem Wert); jeder Keyframe hält alle Werte fest, mit wählbarem oder benutzerdefiniertem Kurventyp. „Video-Aktion“ (B) setzt Anfang und Ende auf einmal, „SnapBack-Aktion“ führt zum vorigen Stand.
 - **Medien:** freie Videos, Fotos, GIFs, Musik und Klänge direkt von Openverse, Wikimedia Commons, PeerTube, NASA, Art Institute of Chicago, Cleveland Museum of Art, Incompetech und Internet Archive (einzeln abschaltbar) oder über einen eigenen Heimserver (Adresse und Code in den Einstellungen; das Serverprogramm gehört nicht zu diesem Repository), oder eigene Dateien (auch hineinziehen).
 - **Eigener Medienserver:** Filme, Folgen, Heimvideos, Fotos und Musik von Emby, Jellyfin oder Immich durchsuchen und einsetzen (Einstellungen → Medienserver). Aus Filmen und Musik holt LiFlow nur den gewählten Ausschnitt.
 - **Quellenhinweis:** Abspann mit den Urhebern; abschaltbar in den Einstellungen.

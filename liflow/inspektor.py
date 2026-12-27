@@ -10,7 +10,7 @@ from .aufnahme import Klicks
 from .ausgabe import tonquelle
 from .bild import farbe, kasten
 from .kurvenfenster import Kurvenwahl
-from .projekt import BILDER, EFFEKTE, FORMEN, STRICHE, TEXT, TEXTSTUECKE, UEBERGAENGE, endlos, vorgabe, wert
+from .projekt import BILDER, EFFEKTE, FORMEN, STRICHE, TEXT, TEXTSTUECKE, UEBERGAENGE, endlos, kontrast, vorgabe, wert
 from .zeitleiste import CLIPFARBEN, NAMEN, clipfarbe
 
 REITER = (("video", tr("Video"), "video-x-generic-symbolic"), ("ton", tr("Audio"), "audio-speakers-symbolic"),
@@ -91,15 +91,15 @@ class Zahlenfeld(Gtk.Entry):
 
 
 class Raute(Gtk.Box):
-    """Keyframe eines Werts: Raute setzt oder löscht, die Pfeile springen zum vorigen und nächsten."""
+    """Keyframe des Clips oder Effekts: Raute setzt oder löscht ihn mit allen Werten, die Pfeile springen zum vorigen und nächsten."""
 
-    def __init__(self, editor, e, namen, hole):
+    def __init__(self, editor, e, namen):
         super().__init__(valign=Gtk.Align.CENTER)
         self.ed, self.e, self.namen = editor, e, namen
         self.stand = None
         self.davor, self.knopf, self.danach = (Gtk.Button(icon_name=s) for s in (
             "pan-start-symbolic", "liflow-raute-symbolic", "pan-end-symbolic"))
-        for k, text, tat in ((self.davor, tr("Voriger Keyframe"), lambda: self.springe(-1)), (self.knopf, tr("Keyframe setzen"), lambda: editor.raute(e, hole())),
+        for k, text, tat in ((self.davor, tr("Voriger Keyframe"), lambda: self.springe(-1)), (self.knopf, tr("Keyframe setzen"), lambda: editor.raute(e, namen)),
                              (self.danach, tr("Nächster Keyframe"), lambda: self.springe(1))):
             k.set_tooltip_text(text)
             k.add_css_class("raute")
@@ -109,7 +109,7 @@ class Raute(Gtk.Box):
 
     def nachbar(self, richtung):
         q = self.ed.p.schreibstelle(self.e, self.ed.spieler.t)
-        da = [t for t in bewegung.zeiten(self.e, *self.namen) if (t - q) * richtung >= bewegung.GLEICH and self.e["von"] - 1e-6 <= t <= self.e["bis"] + 1e-6]
+        da = [t for t in bewegung.zeiten(self.e) if (t - q) * richtung >= bewegung.GLEICH and self.e["von"] - 1e-6 <= t <= self.e["bis"] + 1e-6]
         return min(da, key=lambda t: abs(t - q), default=None)
 
     def springe(self, richtung):
@@ -119,9 +119,9 @@ class Raute(Gtk.Box):
 
     def folge(self):
         p, t, e = self.ed.p, self.ed.spieler.t, self.e
-        hat = any(n in e.get("kf", {}) for n in self.namen)
+        hat = "kf" in e
         da = p.liegt_an(e, t)
-        an = hat and da and any(bewegung.bei(e, n, p.schreibstelle(e, t)) for n in self.namen)
+        an = hat and da and any(bewegung.bei(e, n, p.schreibstelle(e, t)) for n in e["kf"])
         stand = da, hat, an, hat and self.nachbar(-1) is not None, hat and self.nachbar(1) is not None
         if stand == self.stand:
             return
@@ -264,14 +264,14 @@ class Inspektor(Gtk.Box):
             self.bewegen[0].set_sensitive(da)
             self.bewegen[1].set_sensitive(da and bool(bewegung.davor(self.bewegt, self.p.schreibstelle(self.bewegt, self.ed.spieler.t))))
 
-    def raute(self, zeile, ziel, *namen, sonst=None):
+    def raute(self, zeile, ziel, *namen):
         """Raute ans Ende der Zeile; Werte ohne Keyframes lassen den Platz frei, damit alles untereinander steht."""
         if "nr" not in ziel:
             return
         if not set(namen) <= self.p.beweglich(ziel):
             zeile.append(Gtk.Box(width_request=44))
             return
-        r = Raute(self.ed, ziel, namen, lambda: {n: self.jetzt(ziel, n) or sonst or 0 for n in namen})
+        r = Raute(self.ed, ziel, namen)
         self.rauten.append(r)
         zeile.append(r)
         zeile.raute = r
@@ -421,7 +421,7 @@ class Inspektor(Gtk.Box):
         self.farbe(tr("Farbe"), c, "farbe")
         self.schalter(tr("Hintergrund"), c, "grund", neu=True)
         if c["grund"]:
-            self.farbe(tr("Hintergrundfarbe"), c, "grundfarbe", "#000000" if sum(farbe(c["farbe"])[:3]) > 1.5 else "#ffffff")
+            self.farbe(tr("Hintergrundfarbe"), c, "grundfarbe", kontrast(c["farbe"]))
             self.regler(tr("Deckkraft"), c, "grunddeck", 0, 1)
         self.schalter(tr("Zierlinie"), c, "linie", neu=True)
         if wert(c, "linie"):
@@ -685,7 +685,7 @@ class Inspektor(Gtk.Box):
         k.connect("notify::rgba", lambda *_: still[0] or self.ed.aendere(ziel, name, jetzt()))
         self.folger.append((ziel, name, zeige))
         zeile.append(k)
-        self.raute(zeile, ziel, name, sonst=sonst)
+        self.raute(zeile, ziel, name)
         zeile.set_spacing(4)
         self.ziel.append(zeile)
 

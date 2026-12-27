@@ -2,7 +2,7 @@
 
 [Deutsch](README.md) · **English** · [Français](README.fr.md)
 
-Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2.4.
+Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2.5.
 
 ![Editor with preview and tracks](docs/bilder/schnitt-en.png)
 
@@ -20,7 +20,7 @@ Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2
 - **Text animation:** build in and build out by character, word or line, with direction, duration, distance, overlap and curve type.
 - **Image:** flip, blur, and remove a plain background (chroma key: green, blue, white or black).
 - **Transitions:** cross dissolve, push, wipe, through black: overlap two clips on a track, or choose one in the sidebar or by right click; drag the handle to change the duration, audio fades along.
-- **Video actions:** keyframes for all image values, volume and effects (diamond next to the value), with preset or custom curve types. “Video Action” (B) sets start and end at once, “Snapback Action” leads back to the previous state.
+- **Video actions:** keyframes for all image values, volume and effects (diamond next to the value); every keyframe holds all values, with preset or custom curve types. “Video Action” (B) sets start and end at once, “Snapback Action” leads back to the previous state.
 - **Media:** free videos, photos, GIFs, music and sounds directly from Openverse, Wikimedia Commons, PeerTube, NASA, Art Institute of Chicago, Cleveland Museum of Art, Incompetech and Internet Archive (each can be switched off) or through your own home server (address and code in the settings; the server program is not part of this repository), or your own files (drag and drop works too).
 - **Your own media server:** search and insert films, episodes, home videos, photos and music from Emby, Jellyfin or Immich (Settings → Media servers). From films and music, LiFlow fetches only the chosen excerpt.
 - **Credits:** closing credits naming the authors; can be switched off in the settings.

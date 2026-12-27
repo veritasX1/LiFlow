@@ -625,7 +625,9 @@ class Zeitleiste(Gtk.DrawingArea):
             neu = alt if drin else [q]
         t0 = self.ed.spieler.t
         self.ed.waehle(was, neu)
-        self.zug = ("raute", q, dict(self.ed.gewaehlter())) if neu and not (dazu and drin) else None
+        stand = dict(self.ed.gewaehlter())
+        self.p.halte(stand)                                 # gezogen wird der ganze Keyframe
+        self.zug = ("raute", q, stand) if neu and not (dazu and drin) else None
         self.kopfzeit, self.einfach = t0, not dazu
 
     def zieh_raute(self, q, alt, d):

@@ -2,7 +2,7 @@
 
 [Deutsch](README.md) · [English](README.en.md) · **Français**
 
-Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). Version 1.2.4.
+Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). Version 1.2.5.
 
 ![Éditeur avec aperçu et pistes](docs/bilder/schnitt-fr.png)
 
@@ -20,7 +20,7 @@ Enregistrer l’écran, monter, exporter – pour Ubuntu avec GNOME (Wayland). V
 - **Animation de texte :** animation d’entrée et de sortie par caractère, mot ou ligne, avec direction, durée, distance, chevauchement et type de courbe.
 - **Image :** miroir, flou et suppression d’un fond uni (incrustation : vert, bleu, blanc ou noir).
 - **Transitions :** fondu enchaîné, poussée, balayage, passage au noir : superposez deux clips d’une piste, ou choisissez dans la barre latérale ou par clic droit ; tirez la poignée pour la durée, l’audio suit.
-- **Actions vidéo :** images clés pour toutes les valeurs d’image, le volume et les effets (losange à côté de la valeur), avec un type de courbe prédéfini ou personnalisé. « Action vidéo » (B) pose le début et la fin d’un coup, « Réinitialiser » ramène à l’état précédent.
+- **Actions vidéo :** images clés pour toutes les valeurs d’image, le volume et les effets (losange à côté de la valeur) ; chaque image clé retient toutes les valeurs, avec un type de courbe prédéfini ou personnalisé. « Action vidéo » (B) pose le début et la fin d’un coup, « Réinitialiser » ramène à l’état précédent.
 - **Médias :** vidéos, photos, GIF, musiques et sons libres directement depuis Openverse, Wikimedia Commons, PeerTube, NASA, Art Institute of Chicago, Cleveland Museum of Art, Incompetech et Internet Archive (désactivables un par un) ou par votre propre serveur (adresse et code dans les réglages ; le programme serveur ne fait pas partie de ce dépôt), ou vos propres fichiers (glisser-déposer possible).
 - **Votre serveur multimédia :** rechercher et insérer films, épisodes, vidéos personnelles, photos et musiques depuis Emby, Jellyfin ou Immich (Réglages → Serveurs multimédias). Pour les films et la musique, LiFlow ne récupère que l’extrait choisi.
 - **Générique :** générique de fin citant les auteurs ; désactivable dans les réglages.
