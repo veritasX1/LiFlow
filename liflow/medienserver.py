@@ -112,7 +112,7 @@ class Server:
         try:
             return json.loads(self.hole(pfad, **kw) or b"null")
         except ValueError as e:
-            raise ServerFehler(tr("Der Server antwortet unverständlich."), -1) from e
+            raise ServerFehler(tr("Unter dieser Adresse antwortet kein Medienserver. Stimmt sie?"), -1) from e
 
     def zu(self):
         while self.frei:
@@ -169,7 +169,7 @@ class Emby(Server):
                 raise ServerFehler(tr("Benutzername oder Passwort stimmen nicht."), e.status) from e
             raise
         except (KeyError, TypeError) as e:
-            raise ServerFehler(tr("Der Server antwortet unverständlich.")) from e
+            raise ServerFehler(tr("Unter dieser Adresse antwortet kein Medienserver. Stimmt sie?")) from e
 
     def benutzer(self):
         """Mit einem API-Schlüssel: [(Nummer, Name)]"""

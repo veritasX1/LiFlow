@@ -12,6 +12,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from .i18n import tr
 from . import ablegen, ausgabe, bewegung, einstellungen, frei, medienserver, umgebung, untertitel
 from .bild import bildkasten, zoom
+from .hinweis import neuer_hinweis
 from .abspielleiste import Abspielleiste, dauer
 from .inspektor import Inspektor
 from .leinwand import Leinwand
@@ -25,7 +26,7 @@ from .zeiger import Zeiger
 from .zeitleiste import Zeitleiste
 
 WERKZEUGE = (("teilen", tr("Teilen"), "edit-cut-symbolic", "T", tr("Clip an Abspielposition teilen")),
-             ("zoom", tr("Zoom"), "zoom-in-symbolic", "Z", tr("Heranfahren")),
+             ("zoom", tr("Zoom"), "zoom-in-symbolic", "Z", tr("Heranzoomen")),
              ("text", tr("Text"), "insert-text-symbolic", "X", tr("Textfeld hinzufügen")),
              ("hinweis", tr("Pfeil"), "document-edit-symbolic", "H", tr("Pfeil zeichnen; Linie, Rechteck und Kreis in der Leiste rechts")),
              ("fokus", tr("Callout"), "find-location-symbolic", "F", tr("Callout hinzufügen: Umgebung des Mauszeigers abdunkeln")),
@@ -42,6 +43,8 @@ class Editor(Adw.ApplicationWindow):
         try:
             self.richte_ein(p)
             GLib.idle_add(self.reiche_nach)
+            p.bei_sichern = self.folge_sichern
+            self.folge_sichern()
         except BaseException:               # ein halbes, nie gezeigtes Fenster hielte LiFlow unsichtbar am Leben
             for teil in ("spieler", "leinwand"):
                 if hasattr(self, teil):
@@ -83,7 +86,7 @@ class Editor(Adw.ApplicationWindow):
     # ---- Aufbau ----
     def bauen(self):
         kopf = Adw.HeaderBar()
-        self.zurueck = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text=tr("Widerrufen (Strg+Z)"))
+        self.zurueck = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text=tr("Rückgängig (Strg+Z)"))
         self.zurueck.connect("clicked", lambda *_: self.widerrufen())
         self.vor = Gtk.Button(icon_name="edit-redo-symbolic", tooltip_text=tr("Wiederholen (Umschalt+Strg+Z)"))
         self.vor.connect("clicked", lambda *_: self.widerrufen(False))
@@ -200,6 +203,10 @@ class Editor(Adw.ApplicationWindow):
         self.meldungen = Adw.ToastOverlay(child=alles)
         ansicht = Adw.ToolbarView(content=self.meldungen)
         ansicht.add_top_bar(kopf)
+        self.hinweisleiste = Adw.Banner(use_markup=False)
+        self.hinweisleiste.connect("button-clicked", lambda *_: self.p.sichern())
+        ansicht.add_top_bar(self.hinweisleiste)
+        self.nochmal = 0
         self.set_content(ansicht)
         self.beim_schnitt_gesperrt = (self.inspektor, achse, fuss, self.export_knopf, self.zurueck, self.vor, self.format_knopf, self.mass_knopf, self.projekt_knopf)
 
@@ -472,7 +479,7 @@ class Editor(Adw.ApplicationWindow):
         else:
             film, q = self.p.film_bei(t)
             if not film:
-                self.melde(tr("Hier liegt keine Aufnahme."))
+                self.melde(tr("An dieser Stelle ist keine Aufnahme."))
                 return
             werte = {}
             if art == "zoom" and (o := self.zeiger.ort(q)):                 # dorthin, wo der Zeiger gerade ist
@@ -624,7 +631,7 @@ class Editor(Adw.ApplicationWindow):
     def medium_holen(self, quelle, titel, angabe=None, herkunft=None):
         """Laden und umwandeln im Hintergrund, dann an der Stelle einfügen, an der die Abspielposition beim Auswählen stand."""
         t = min(self.spieler.t, self.p.laenge)
-        meldung = Adw.Toast(title=tr("„{value}“ wird vorbereitet …", value=titel[:40]), timeout=0)
+        meldung = neuer_hinweis(tr("„{value}“ wird vorbereitet …", value=titel[:40]), 0)
         self.meldungen.add_toast(meldung)
         self.holt += 1
 
@@ -871,7 +878,7 @@ class Editor(Adw.ApplicationWindow):
                                 "udevadm trigger --settle --subsystem-match=input --action=change", "liflow", str(umgebung.KLICKREGEL)],
                                Gio.SubprocessFlags.NONE).wait_check_async(None, fertig)
         except GLib.Error as e:
-            self.fehler(tr("Freigeben ging nicht"), e.message)
+            self.fehler(tr("LiFlow hat keinen Zugriff bekommen"), e.message)
 
     def uebergang(self, c, links, art, fuer=0.5):
         if not self.frei(c, (self.p.davor if links else self.p.danach)(c, 0.02)):
@@ -1092,7 +1099,7 @@ class Editor(Adw.ApplicationWindow):
     def melde(self, text):
         if self.meldung:                        # die neue zählt, alte stauen sich nicht
             self.meldung.dismiss()
-        self.meldung = Adw.Toast(title=text, timeout=3)
+        self.meldung = neuer_hinweis(text, 3)
         self.meldungen.add_toast(self.meldung)
 
     # ---- Einstellungen rechts ----
@@ -1206,12 +1213,58 @@ class Editor(Adw.ApplicationWindow):
             return False
         return True
 
+    NOCHMAL = 5                                                 # Sekunden
+
+    def folge_sichern(self):
+        """Der Hinweis steht, solange der letzte Stand nicht gesichert ist, und LiFlow versucht es von selbst weiter."""
+        warum = self.p.ungesichert
+        if warum == "voll":
+            text = tr("Der Speicher ist voll. Deine letzten Änderungen sind noch nicht gesichert. Gib Speicherplatz frei und lass {app} so lange offen.", app="LiFlow")
+        elif warum == "ordner":
+            text = tr("Der Ordner für „{name}“ ist nicht mehr da. Deine letzten Änderungen sind noch nicht gesichert.", name=self.p.name)
+        else:
+            text = tr("Deine letzten Änderungen lassen sich gerade nicht sichern. Lass {app} offen und versuch es noch einmal.", app="LiFlow")
+        if warum:
+            self.hinweisleiste.set_title(text)
+            self.hinweisleiste.set_button_label(tr("Noch einmal") if warum == "anders" else None)
+        self.hinweisleiste.set_revealed(bool(warum))
+        if warum and not self.nochmal and not self.geschlossen:
+            def versuche():
+                if not self.geschlossen and not self.p.sichern():
+                    return True
+                self.nochmal = 0
+                return False
+            self.nochmal = GLib.timeout_add_seconds(self.NOCHMAL, versuche)
+
+    def sage_geholt(self):
+        """Die neueste Datei war beschädigt: sagen, von wann der geöffnete Stand ist."""
+        if self.p.geholt:
+            self.fehler(tr("„{name}“ war beschädigt.", name=self.p.name),
+                        tr("{app} hat den letzten guten Stand geöffnet, von {moment}. Was danach kam, fehlt.", app="LiFlow", moment=zeitpunkt(self.p.geholt)))
+            self.p.geholt = None
+
+    def frage_schliessen(self):
+        d = self.dialog = Adw.AlertDialog(heading=tr("{app} trotzdem schließen?", app="LiFlow"),
+                                          body=tr("Die letzten Änderungen an „{name}“ sind noch nicht gesichert und gehen dabei verloren.", name=self.p.name))
+        d.add_response("offen", tr("Offen lassen"))
+        d.add_response("zu", tr("Trotzdem schließen"))
+        d.set_response_appearance("zu", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_default_response("offen")
+        d.set_close_response("offen")
+
+        def antwort(_d, a):
+            if a == "zu":
+                self.trotzdem = True
+                GLib.idle_add(lambda: self.close() and False)      # erst ist die Frage zu, dann das Fenster
+        d.connect("response", antwort)
+        d.present(self)
+
     def sichern(self):
         """Sofort sichern. Trägt das Projekt noch den Namen, den LiFlow ihm gab, einmal nach Name und Ort fragen."""
         if self.titel.get_editing():
             self.titel.stop_editing(True)
         try:
-            self.p.sichern()
+            self.p.sichern(streng=True)
         except OSError as e:
             self.fehler(tr("Sichern fehlgeschlagen"), ablegen.grund(e))
             return
@@ -1287,7 +1340,7 @@ class Editor(Adw.ApplicationWindow):
         """Umbenennen geht sofort; eine Kopie und der Umzug auf einen anderen Datenträger laufen mit Fortschritt im Hintergrund."""
         alt = self.p.ordner
         try:
-            self.p.sichern()
+            self.p.sichern(streng=True)
             if not kopie:
                 if ziel != alt:
                     if ziel.exists():
@@ -1375,8 +1428,8 @@ class Editor(Adw.ApplicationWindow):
         gifbilder = liste(tr("Bildrate"), [(n, str(n)) for n in (10, 15, 20, 25)], 1)
         guete = liste(tr("Qualität"), ((16, tr("Sehr hoch")), (21, tr("Hoch")), (27, tr("Kleine Datei"))), 1)
         tonart = liste(tr("Format"), ((".m4a", "M4A"), (".mp3", "MP3"), (".wav", tr("WAV, unkomprimiert"))))
-        worte = liste(tr("Untertitel"), (("bild", tr("Bildtitel einbrennen")), ("spur", tr("Untertitelspur hinzufügen")), ("ohne", tr("Ohne"))))
-        worte2 = liste(tr("Untertitel"), (("bild", tr("Bildtitel einbrennen")), ("ohne", tr("Ohne"))))
+        worte = liste(tr("Untertitel"), (("bild", tr("Untertitel fest ins Bild schreiben")), ("spur", tr("Untertitelspur hinzufügen")), ("ohne", tr("Ohne"))))
+        worte2 = liste(tr("Untertitel"), (("bild", tr("Untertitel fest ins Bild schreiben")), ("ohne", tr("Ohne"))))
         nur = Adw.SwitchRow(title=tr("Ausgewählten Bereich exportieren"), active=True)
         if self.bereich:
             nur.set_subtitle(dauer(self.bereich[1] - self.bereich[0]))
@@ -1433,7 +1486,7 @@ class Editor(Adw.ApplicationWindow):
             if fehler:
                 self.fehler(tr("Export fehlgeschlagen"), fehler)
             elif fehler is None:
-                t = Adw.Toast(title=tr("„{name}“ ist fertig.", name=ziel.name), button_label=tr("Im Ordner zeigen"), timeout=0)
+                t = neuer_hinweis(tr("„{name}“ ist fertig.", name=ziel.name), 0, tr("Im Ordner zeigen"))
                 t.connect("button-clicked", lambda *_: Gtk.FileLauncher.new(Gio.File.new_for_path(str(ziel))).open_containing_folder(
                     self, None, None))
                 self.meldungen.add_toast(t)
@@ -1474,10 +1527,24 @@ class Editor(Adw.ApplicationWindow):
         a.add_response("ok", "OK")
         a.present(self)
 
+    trotzdem = False                                            # ohne den letzten Stand schließen
+
     def schliessen(self, *_):
+        if not self.trotzdem:
+            try:
+                self.schnitt_ende(False)
+            except Exception:
+                traceback.print_exc()
+            if not self.p.sichern():
+                self.frage_schliessen()
+                return True
         app = self.get_application()
         GLib.idle_add(app.editor_zu, self)                  # zuerst: Auch wenn unten etwas scheitert, ist das Fenster zu
         self.geschlossen = True
+        self.p.bei_sichern = None
+        if self.nochmal:
+            GLib.source_remove(self.nochmal)
+            self.nochmal = 0
         if self.kopie:
             self.kopie["ab"] = True
 
@@ -1495,6 +1562,13 @@ class Editor(Adw.ApplicationWindow):
             except Exception:
                 traceback.print_exc()
         return False
+
+
+def zeitpunkt(t):
+    """„heute um 14:20 Uhr“"""
+    z, heute = time.localtime(t), time.strftime("%Y-%m-%d")
+    uhr = time.strftime("%H:%M", z)
+    return tr("heute um {zeit} Uhr", zeit=uhr) if time.strftime("%Y-%m-%d", z) == heute else tr("{tag} um {zeit} Uhr", tag=time.strftime("%d.%m.%Y", z), zeit=uhr)
 
 
 def in_papierkorb(ordner):

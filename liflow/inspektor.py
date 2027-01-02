@@ -18,7 +18,7 @@ REITER = (("video", tr("Video"), "video-x-generic-symbolic"), ("ton", tr("Audio"
           ("text", tr("Text"), "insert-text-symbolic"), ("hinweis", tr("Anmerkungen"), "document-edit-symbolic"),
           ("medien", tr("Medien"), "folder-pictures-symbolic"))
 # Wo der volle Name nicht passt, steht die Kurzform, der volle im Tooltip
-KURZ = {tr("Aufbau-Animation"): tr("Aufbau@@kurz"), tr("Abbau-Animation"): tr("Abbau@@kurz"), tr("Eckenrundung"): tr("Rundung@@kurz"),
+KURZ = {tr("Animation am Anfang"): tr("Anfang@@kurz"), tr("Animation am Ende"): tr("Ende@@kurz"), tr("Eckenrundung"): tr("Rundung@@kurz"),
         tr("Kurventyp"): tr("Kurve@@kurz")}
 ZEIGER = {"zeiger": 1.5}
 
@@ -426,7 +426,7 @@ class Inspektor(Gtk.Box):
         self.schalter(tr("Zierlinie"), c, "linie", neu=True)
         if wert(c, "linie"):
             self.farbe(tr("Linienfarbe"), c, "linienfarbe")
-        for seite, titel in (("ein", tr("Aufbau-Animation")), ("aus", tr("Abbau-Animation"))):
+        for seite, titel in (("ein", tr("Animation am Anfang")), ("aus", tr("Animation am Ende"))):
             self.trenner()
             self.textbewegung(c, seite, titel)
 

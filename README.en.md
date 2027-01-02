@@ -2,7 +2,7 @@
 
 [Deutsch](README.md) · **English** · [Français](README.fr.md)
 
-Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2.5.
+Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2.6.
 
 ![Editor with preview and tracks](docs/bilder/schnitt-en.png)
 
@@ -10,12 +10,12 @@ Record the screen, edit, export – for Ubuntu with GNOME (Wayland). Version 1.2
 - **New project:** Ctrl+N, the “New Project” button or a right click on the dock icon opens an empty project at once (1920 × 1080, 60 fps). The first video or recording in it sets the format. If left untouched, it disappears again when closed. Shift+Ctrl+R records more.
 - **Saving and opening:** LiFlow saves every change by itself. Ctrl+S saves at once and asks for name and location the first time, Shift+Ctrl+S creates a complete copy including media, Ctrl+O opens a project. The menu at the top also has recent projects and the project folder.
 - **Tracks:** screen recording, camera, audio, text, images, videos and music are clips on their own tracks: move them freely, also between tracks, trim, split, overlap. The top track is in front. Camera and audio stay attached to the recording until you unlink them.
-- **Edit:** split clip at playhead (T), trim front or end to scrubber (W, E), select a range (I, O) and ripple delete it with Delete, or delete it with Shift+Delete and keep the gap, shuttle (J, K, L), select several clips (Shift-click, drag, Ctrl+A), copy, and paste properties (Shift+Ctrl+V); all of it by right click too. Zoom (Z), text box (X), arrow and shapes (H), callout (F), pixelate (P), media (M).
+- **Edit:** split clip at playhead (T), trim front or end to playhead (W, E), select a range (I, O) and ripple delete it with Delete, or delete it with Shift+Delete and keep the gap, shuttle (J, K, L), select several clips (Shift-click, drag, Ctrl+A), copy, and paste properties (Shift+Ctrl+V); all of it by right click too. Zoom (Z), text box (X), arrow and shapes (H), callout (F), pixelate (P), media (M).
 - **Design:** size, position, rotation, crop, drop shadow and color per clip; titles with their own font and accent line; canvas 16:9, 9:16, 1:1, 4:3 or custom.
-- **Clips:** add a freeze frame at the scrubber, reverse a clip, detach a video's audio, lock (all by right click).
+- **Clips:** add a freeze frame at the playhead, reverse a clip, detach a video's audio, lock (all by right click).
 - **Narration:** record the microphone in the Audio tab while the film plays silently; ducking lowers the music while you speak.
 - **Captions:** type them in the Text tab or with U, import from SRT and export to SRT; burned into the film or as a captions track.
-- **Export:** MP4, GIF, audio only (M4A, MP3, WAV) or the frame at the scrubber (PNG); optionally only the selected range.
+- **Export:** MP4, GIF, audio only (M4A, MP3, WAV) or the frame at the playhead (PNG); optionally only the selected range.
 - **Markers:** add with N (Shift+Ctrl+8 while recording), click to name, drag, jump with comma and period. Named markers become chapters in the film.
 - **Text animation:** build in and build out by character, word or line, with direction, duration, distance, overlap and curve type.
 - **Image:** flip, blur, and remove a plain background (chroma key: green, blue, white or black).

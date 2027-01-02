@@ -6,7 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from gi.repository import Adw, Gdk, Gio, GLib, Gst, Gtk, Pango
 
 from .i18n import SPRACHEN, tr
-from . import VERSION, einstellungen, frei, medienserver, quellen
+from . import VERSION, bestandteile, einstellungen, frei, medienserver, quellen
+from .hinweis import neuer_hinweis
 from .serverfenster import Ausschnitt, Eintragen, im_hintergrund, teil
 from .zeitleiste import zeit
 
@@ -487,6 +488,10 @@ class Einstellungen(Adw.PreferencesDialog):
         seite.add(self.medienserver)
         g = Adw.PreferencesGroup()
         g.add(Adw.ActionRow(title=f"LiFlow {VERSION}", subtitle=tr("Freie Software unter der GPL 3, ohne Gewähr.")))
+        self.teile = Adw.ActionRow(title=tr("Bestandteile"), subtitle=tr("Genutzte Pakete und ihre Lizenzen"), activatable=True)
+        self.teile.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        self.teile.connect("activated", lambda *_: self.push_subpage(bestandteile.seite()))
+        g.add(self.teile)
         seite.add(g)
         self.add(seite)
 
@@ -564,7 +569,7 @@ class Einstellungen(Adw.PreferencesDialog):
         try:
             neu = frei.adresse(self.server.get_text())
         except frei.NetzFehler as e:
-            self.add_toast(Adw.Toast(title=str(e)))
+            self.add_toast(neuer_hinweis(e))
             return False
         einstellungen.setze("server", neu)
         self.server.set_text(neu)
@@ -575,7 +580,7 @@ class Einstellungen(Adw.PreferencesDialog):
     def koppeln(self, *_):
         if not self.adresse():
             if frei.direkt():
-                self.add_toast(Adw.Toast(title=tr("Trage in den Einstellungen die Adresse deines Heimservers ein.")))
+                self.add_toast(neuer_hinweis(tr("Trage in den Einstellungen die Adresse deines Heimservers ein.")))
             return
         try:
             frei.koppeln(self.code.get_text())
@@ -583,7 +588,7 @@ class Einstellungen(Adw.PreferencesDialog):
             self.code.set_text("")
         except Exception as e:
             text = str(e)
-        self.add_toast(Adw.Toast(title=text))
+        self.add_toast(neuer_hinweis(text))
 
 
 def frage_quellenhinweis(fenster):

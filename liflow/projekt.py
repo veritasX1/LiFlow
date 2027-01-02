@@ -7,7 +7,9 @@ Clips derselben Aufnahme (Film, Kamera, Ton, Mikrofon) tragen dieselbe „gruppe
 Zoom, Fokus und Verpixeln hängen an der Aufnahmezeit und wandern deshalb mit dem Film mit.
 """
 import copy
+import errno
 import json
+import os
 import math
 import shutil
 import subprocess
@@ -96,6 +98,9 @@ EIGENES = {"nr", "spur", "art", "ab", "von", "bis", "tempo", "gruppe", "text", "
 WEIT = 100000.0             # Quellzeiten der n-ten weiteren Aufnahme beginnen bei n · WEIT
 
 
+SCHNITT = ("projekt.json", "projekt.vorige.json", "projekt.json.neu", "projekt.vorige.json.neu")          # was sichern() anlegt
+
+
 class Aufnahme:
     """Eine Aufnahme im Projekt: Dateien, Maße und wo ihre Zeiten beginnen."""
 
@@ -125,8 +130,12 @@ class Projekt:
         self.aufnahmen = {0: Aufnahme(self.ordner)}
         self.info = self.aufnahmen[0].info
         self.werte = dict(STANDARD)
+        self.ungesichert = None                                 # "voll", "ordner" oder "anders", solange der Stand nur im Speicher steht
+        self.bei_sichern = None                                 # wird gerufen, wenn sich das ändert
+        self.geholt = None                                      # Zeit des letzten guten Standes, wenn die neueste Datei beschädigt war
+        self._beschaedigt = False
         datei = self.ordner / "projekt.json"
-        daten = daten or (json.loads(datei.read_text()) if datei.exists() else None)
+        daten = daten or self._lies(datei)
         if daten and daten["fassung"] > FASSUNG:
             raise ValueError(tr("Das Projekt stammt aus einer neueren Fassung von LiFlow."))
         self.zurueck, self.vor = [], []
@@ -151,6 +160,25 @@ class Projekt:
                 self._marke_roh(t)
             self.sichern()
 
+    def _lies(self, datei):
+        """Der gesicherte Stand, None ohne Datei. Ist die neueste Fassung beschädigt oder fehlt sie, gilt die davor; an den Dateien ändert sich hier nichts."""
+        def lies(d):
+            try:
+                daten = json.loads(d.read_text())
+            except ValueError:
+                return None
+            return daten if isinstance(daten, dict) and "fassung" in daten and "dauer" in daten else None
+        davor = self.ordner / "projekt.vorige.json"
+        if not datei.exists() and not davor.exists():
+            return None
+        daten = lies(datei) if datei.exists() else None
+        if daten is None:
+            daten = lies(davor) if davor.exists() else None
+            if daten is None:
+                raise ValueError(tr("Die Datei ist beschädigt, und einen älteren Stand gibt es nicht. LiFlow hat nichts daran geändert."))
+            self.geholt, self._beschaedigt = davor.stat().st_mtime, True
+        return daten
+
     # ---- Neu und leer ----
     @classmethod
     def neu(cls, ordner, breite=1920, hoehe=1080):
@@ -170,17 +198,17 @@ class Projekt:
     def unberuehrt(self):
         """Leer angelegt und nie benutzt: kein Clip, keine Marke, nichts verstellt oder umbenannt und keine Datei dazugekommen."""
         return self.leer and not self.benannt and not (self.clips or self.effekte or self.marken) and self.werte == STANDARD and self.ordner.name == self.info.get("name") and \
-            all(d.is_dir() or d.name in ("aufnahme.json", "projekt.json") for d in self.ordner.rglob("*"))
+            all(d.is_dir() or d.name in ("aufnahme.json", *SCHNITT) for d in self.ordner.rglob("*"))
 
     def entferne_unberuehrtes(self):
-        """Löscht nur die beiden selbst angelegten Dateien; ein Ordner, in dem noch etwas liegt, bleibt stehen."""
+        """Löscht nur die selbst angelegten Dateien; ein Ordner, in dem noch etwas liegt, bleibt stehen."""
         if not self.unberuehrt():
             return False
         try:
             for n in ("medien", "weitere"):
                 if (self.ordner / n).is_dir():
                     (self.ordner / n).rmdir()
-            for n in ("projekt.json", "aufnahme.json"):
+            for n in (*SCHNITT, "aufnahme.json"):
                 (self.ordner / n).unlink(missing_ok=True)
             self.ordner.rmdir()
         except OSError:
@@ -383,17 +411,58 @@ class Projekt:
     def daten(self):
         return {"fassung": FASSUNG, "dauer": self.dauer, **({"benannt": True} if self.benannt else {}), **self.stand()}
 
-    def sichern(self):
-        """Schreibt nur, was sich geändert hat: Das Datum der Datei ist die letzte Bearbeitung."""
+    def sichern(self, streng=False):
+        """Schreibt nur, was sich geändert hat: Das Datum der Datei ist die letzte Bearbeitung. Scheitert es, steht der Grund in
+        „ungesichert“, und der Schnitt bleibt im Speicher; streng: dann auch als OSError."""
+        warum = fehler = None
+        try:
+            self._schreibe()
+        except OSError as e:
+            warum, fehler = "voll" if e.errno in (errno.ENOSPC, errno.EDQUOT) else "anders" if self.ordner.is_dir() else "ordner", e
+        if warum != self.ungesichert:
+            self.ungesichert = warum
+            if self.bei_sichern:
+                self.bei_sichern()
+        if fehler and streng:
+            raise fehler
+        return not fehler
+
+    def _schreibe(self):
         datei, text = self.ordner / "projekt.json", json.dumps(self.daten(), ensure_ascii=False, indent=1)
         try:
             if datei.read_text() == text:
                 return
         except (OSError, ValueError):
             pass
-        neu = self.ordner / "projekt.json.neu"
-        neu.write_text(text)
+        neu, davor = self.ordner / "projekt.json.neu", self.ordner / "projekt.vorige.json"
+        try:
+            with open(neu, "w") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())                            # wirklich auf dem Speicher, bevor sie die alte ersetzt
+        except OSError:
+            neu.unlink(missing_ok=True)
+            raise
+        if self._beschaedigt:                                   # bleibt daneben liegen, und die gute Fassung davor bleibt es auch
+            n = int(time.time() * 1000)
+            while (ziel := self.ordner / f"projekt.beschaedigt-{n}.json").exists():
+                n += 1
+            if datei.exists():
+                self._zweite(datei, ziel)                       # nicht umbenennen: bis zum letzten Schritt liegt immer eine projekt.json da
+        elif datei.exists():
+            zweite = self.ordner / "projekt.vorige.json.neu"
+            zweite.unlink(missing_ok=True)
+            self._zweite(datei, zweite)
+            zweite.replace(davor)
         neu.replace(datei)
+        self._beschaedigt = False
+
+    @staticmethod
+    def _zweite(datei, ziel):
+        try:
+            os.link(datei, ziel)
+        except OSError:                                         # USB-Sticks kennen keine Verknüpfungen
+            shutil.copy2(datei, ziel)
 
     def umgezogen(self, ordner):
         """Das Projekt liegt jetzt dort."""

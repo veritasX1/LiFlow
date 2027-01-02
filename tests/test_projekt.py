@@ -1,5 +1,6 @@
 """Spurenmodell ohne Oberfläche:  python3 -m unittest discover -s tests"""
 import copy
+import errno
 import json
 import shutil
 import subprocess
@@ -21,10 +22,102 @@ ALTE_DATEI = (ALT / "projekt.json").read_text()
 
 
 def frisch(ordner=NEU):
-    (ordner / "projekt.json").unlink(missing_ok=True)
+    for name in ("projekt.json", "projekt.vorige.json"):           # fehlt nur die erste, gilt die Fassung davor
+        (ordner / name).unlink(missing_ok=True)
     if ordner == ALT:
         (ordner / "projekt.json").write_text(ALTE_DATEI)
     return Projekt(ordner)
+
+
+class Sichern(unittest.TestCase):
+    """9227e31f: Eine volle Platte oder eine beschädigte Datei kostet keinen Schnitt."""
+    def setUp(self):
+        self.p = frisch()
+        self.datei, self.davor = NEU / "projekt.json", NEU / "projekt.vorige.json"
+        self.addCleanup(lambda: [d.unlink() for d in NEU.glob("projekt.*")])
+
+    def schneide(self, t, p=None):
+        (p or self.p).neue_marke(t, f"Marke {t}")
+
+    def marken(self):
+        return [m["name"] for m in Projekt(NEU).marken]
+
+    def voll(self, nr=errno.ENOSPC):
+        return mock.patch("liflow.projekt.os.fsync", side_effect=OSError(nr, "voll"))
+
+    def test_volle_platte(self):
+        gesagt = []
+        self.p.bei_sichern = lambda: gesagt.append(self.p.ungesichert)
+        self.schneide(1)
+        vorher = self.datei.read_text()
+        with self.voll():
+            self.schneide(2)
+            self.assertEqual((self.p.ungesichert, self.datei.read_text(), (NEU / "projekt.json.neu").exists()), ("voll", vorher, False))
+            self.assertFalse(self.p.sichern())
+            self.assertRaises(OSError, self.p.sichern, streng=True)
+        with self.voll(errno.EIO):
+            self.p.sichern()
+        self.assertTrue(self.p.sichern())
+        self.assertEqual((gesagt, self.marken()), (["voll", "anders", None], ["Marke 1", "Marke 2"]))
+
+    def test_ordner_weg(self):
+        weg = NEU.with_name("Weg.liflow")
+        NEU.rename(weg)
+        try:
+            self.schneide(1)
+            self.assertEqual((self.p.ungesichert, NEU.exists()), ("ordner", False))
+        finally:
+            weg.rename(NEU)
+        self.assertTrue(self.p.sichern())
+
+    def test_beschaedigt(self):
+        for kaputt in ("", '{"fassung": 2, "da', "[]"):
+            self.p = frisch()
+            self.schneide(1)
+            self.schneide(2)
+            self.datei.write_text(kaputt)
+            p = Projekt(NEU)
+            self.assertEqual(([m["name"] for m in p.marken], p.geholt, self.datei.read_text()), (["Marke 1"], self.davor.stat().st_mtime, kaputt))
+            self.schneide(3, p)
+            self.assertEqual(self.marken(), ["Marke 1", "Marke 3"])
+            self.assertIn(kaputt, [d.read_text() for d in NEU.glob("projekt.beschaedigt-*")])
+            self.assertIsNone(Projekt(NEU).geholt)
+
+    def test_abbruch_vor_dem_letzten_schritt(self):
+        """Danach liegt noch eine projekt.json da; und fehlt sie aus anderem Grund, gilt die Fassung davor."""
+        self.schneide(1)
+        self.schneide(2)
+        self.datei.write_text("kaputt")
+        p, ersetze = Projekt(NEU), Path.replace
+        with mock.patch.object(Path, "replace", lambda d, ziel: (_ for _ in ()).throw(KeyboardInterrupt) if Path(ziel) == self.datei else ersetze(d, ziel)):
+            self.assertRaises(KeyboardInterrupt, self.schneide, 3, p)
+        self.assertEqual((self.datei.read_text(), self.marken()), ("kaputt", ["Marke 1"]))
+        self.datei.unlink()
+        p = Projekt(NEU)
+        self.assertEqual(([m["name"] for m in p.marken], p.geholt), (["Marke 1"], self.davor.stat().st_mtime))
+        self.schneide(4, p)
+        self.assertEqual((self.marken(), [m["name"] for m in json.loads(self.davor.read_text())["marken"]]), (["Marke 1", "Marke 4"], ["Marke 1"]))
+
+    def test_beide_unlesbar(self):
+        self.schneide(1)
+        self.datei.write_text("x")
+        self.davor.write_text("y")
+        self.assertRaisesRegex(ValueError, "nichts daran geändert", Projekt, NEU)
+        self.assertEqual((self.datei.read_text(), self.davor.read_text(), list(NEU.glob("projekt.beschaedigt-*"))), ("x", "y", []))
+
+    def test_ohne_verknuepfung(self):
+        with mock.patch("liflow.projekt.os.link", side_effect=PermissionError(errno.EPERM, "FAT")):
+            self.schneide(1)
+            self.schneide(2)
+        self.assertEqual([m["name"] for m in json.loads(self.davor.read_text())["marken"]], ["Marke 1"])
+
+    def test_unberuehrtes_verschwindet_ganz(self):
+        p = Projekt.neu(NEU.with_name("Leer.liflow"))
+        p.neue_marke(1, "x")
+        p.widerrufen()
+        self.assertTrue((p.ordner / "projekt.vorige.json").exists())
+        self.assertTrue(p.entferne_unberuehrtes())
+        self.assertFalse(p.ordner.exists())
 
 
 class Spuren(unittest.TestCase):
@@ -969,6 +1062,18 @@ class Spuren(unittest.TestCase):
         self.assertLess(gleich(Image.open(hilfe.ORT / "filter.png").convert("RGB").resize((64, 36), Image.BOX), soll.resize((64, 36), Image.BOX)), 8)
 
     # ---- Übersetzungen ----
+    def test_bestandteile(self):
+        """Die Liste in den Einstellungen nennt genau die Pakete, die README und install.sh verlangen."""
+        import re
+        from liflow import bestandteile, i18n
+        genannt = {p for _n, _z, pakete in bestandteile.liste() for p in pakete}
+        wurzel = i18n.ORDNER.parent.parent
+        verlangt = set(re.search(r"^sudo apt install (.+)$", (wurzel / "README.md").read_text(), re.M)[1].split())
+        self.assertEqual(genannt - {"python3"}, verlangt)
+        skript = (wurzel / "install.sh").read_text()
+        self.assertEqual(set(re.findall(r'"(gir1\.2-[\w.-]+|gstreamer1\.0-[\w-]+)"', skript)) - genannt, set())
+        self.assertIsNone(bestandteile.lizenztext("gibt-es-nicht"))
+
     def test_sprachen(self):
         """Jeder Text hat eine englische und französische Fassung mit denselben Platzhaltern, und keine ist übrig."""
         import ast

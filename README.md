@@ -2,7 +2,7 @@
 
 **Deutsch** · [English](README.en.md) · [Français](README.fr.md)
 
-Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.2.5.
+Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland). Fassung 1.2.6.
 
 ![Schnittfenster mit Vorschau und Spuren](docs/bilder/schnitt-de.png)
 
@@ -17,7 +17,7 @@ Bildschirm aufnehmen, schneiden, exportieren – für Ubuntu mit GNOME (Wayland)
 - **Untertitel:** Im Reiter Text oder mit U tippen, aus SRT importieren und nach SRT exportieren; im Film eingebrannt oder als Untertitelspur.
 - **Export:** MP4, GIF, nur Audio (M4A, MP3, WAV) oder das Einzelbild am Abspielzeiger (PNG); auf Wunsch nur der ausgewählte Bereich.
 - **Marker:** mit N hinzufügen (beim Aufnehmen Umschalt+Strg+8), anklicken zum Benennen, ziehen, mit Komma und Punkt anspringen. Benannte Marker werden Kapitel im Film.
-- **Textanimation:** Aufbau- und Abbau-Animation zeichen-, wort- oder zeilenweise, mit Richtung, Dauer, Abstand, Überlappung und Kurventyp.
+- **Textanimation:** Animation am Anfang und am Ende, zeichen-, wort- oder zeilenweise, mit Richtung, Dauer, Abstand, Überlappung und Kurventyp.
 - **Bild:** spiegeln, weichzeichnen und einen einfarbigen Hintergrund entfernen (Chromakey: Grün, Blau, Weiß oder Schwarz).
 - **Übergänge:** Kreuzüberblendung, Schieben, Wischen, über Schwarz: zwei Clips einer Spur überlappen lassen oder in der Leiste rechts bzw. per Rechtsklick wählen; Dauer am Griff ziehen, Audio blendet mit.
 - **Video-Aktionen:** Keyframes für alle Bildwerte, Lautstärke und Effekte (Raute neben dem Wert); jeder Keyframe hält alle Werte fest, mit wählbarem oder benutzerdefiniertem Kurventyp. „Video-Aktion“ (B) setzt Anfang und Ende auf einmal, „SnapBack-Aktion“ führt zum vorigen Stand.

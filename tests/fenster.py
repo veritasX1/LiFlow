@@ -4,6 +4,7 @@ import json
 import subprocess
 import os
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -318,6 +319,22 @@ def ablauf(app, ordner):
     assert not d.adresse() and einstellungen.WERTE["server"] == "https://server.test:8796"
     yield 1500
     foto(e, "18-einstellungen")
+    from unittest import mock
+    from liflow import bestandteile
+    pakete = [p for _n, _z, l in bestandteile.liste() for p in l]
+    d.teile.emit("activated")
+    da = lambda: zeilen(d, pakete)
+    yield from warte_auf(lambda: len(da()) == len(pakete), 5000)
+    assert [z.get_title() for z in da()] == pakete, [z.get_title() for z in da()]                # ein Foto allein beweist die Seite nicht
+    yield 600
+    geoeffnet = []
+    with mock.patch.object(Gtk.FileLauncher, "new", lambda datei: mock.Mock(launch=lambda *_a: geoeffnet.append(datei.get_path()))):
+        for reihe in da():
+            reihe.emit("activated")
+    assert geoeffnet == [str(t) for p in pakete if (t := bestandteile.lizenztext(p))], geoeffnet
+    foto(e, "18-bestandteile")
+    d.pop_subpage()
+    yield 400
     d.server.set_text("")
     assert not d.adresse() and einstellungen.WERTE["server"] == "" and "Openverse" in d.netz.get_subtitle()       # leer: direkte Suche
     foto(e, "18b-direkt")
@@ -325,7 +342,6 @@ def ablauf(app, ordner):
     yield 300
 
     # Medien ohne Heimserver: nichts geht ins Netz, bevor man selbst sucht und einmal zugestimmt hat
-    from unittest import mock
     from liflow import frei, quellen
     from liflow.medienfenster import Medienfenster
     with mock.patch.object(quellen, "_json", return_value={}) as netz, mock.patch.object(quellen, "abruf", side_effect=OSError) as laden:
@@ -1447,7 +1463,7 @@ def sichern_und_oeffnen(app):
     stick.mkdir(parents=True)
     einstellungen.WERTE["quellen_gefragt"] = True
     strg, um = Gdk.ModifierType.CONTROL_MASK, Gdk.ModifierType.SHIFT_MASK
-    gesagt = lambda e: e.meldung.get_title() if e.meldung else None
+    gesagt = lambda e: e.meldung.text if e.meldung else None
     assert "<Control>o" in app.get_accels_for_action("app.waehlen")
 
     # Name von LiFlow: einmal fragen, dann nur noch bestätigen
@@ -1476,8 +1492,12 @@ def sichern_und_oeffnen(app):
 
     # Menü
     e.projekt_knopf.popup()
+    menue = e.projekt_knopf.get_popover()
+    yield from warte_auf(menue.get_mapped, 5000)
     yield 600
-    foto(e.projekt_knopf.get_popover(), "s2-menue")
+    # Kein Foto: GTK gibt von einem offenen Menü nichts zum Zeichnen heraus, auch in einem Programm ohne LiFlow nicht (Karte 5432daea).
+    eintraege = [w.get_text() for w in alle(menue) if isinstance(w, Gtk.Label) and w.get_mapped() and w.get_text()]
+    assert menue.get_mapped() and menue.get_surface().get_mapped() and menue.get_height() > 100 and tr("Öffnen …") in eintraege, eintraege
     e.projekt_knopf.popdown()
     yield 200
 
@@ -1668,6 +1688,35 @@ def medien(app):
     rest = lambda o, *arten: sorted(d.name for a in arten for d in (o / "medien").glob("*." + a))
     alt = e.p.ordner
     assert len(rest(alt, "traege")) == 1, rest(alt, "*")
+    # Die neue Fassung wird hier festgehalten, bis beides geprüft ist: Auf einem schnellen Rechner oder nach einer Pause wäre sie sonst
+    # schon getauscht, und die Marke zu Recht weg (5432daea).
+    from liflow import editor as ed
+    from liflow import medien as med
+    echt, darf = ed.reiche_nach, threading.Event()
+
+    def als_kopie(name):
+        e.sichern_unter()
+        yield 400
+        e.dialog.name.set_text(name)
+        e.dialog.emit("response", "ja")
+        yield from warte_auf(lambda: e.p.ordner.name == name + ".liflow", 15000)
+
+    def video(o):
+        """(noch zu erledigen, schnittfreundlich) – und in jedem Fall ganz."""
+        d = max((o / "medien").glob("m*.mp4"), key=lambda x: x.stat().st_mtime)
+        assert med.pruefe(d)[1] > 9.9, (d, med.pruefe(d))
+        return d.with_name(d.name + ".traege").exists(), med._abstand(d, lambda _p: None) <= 30 * 1280 * 720
+
+    def gehalten(datei, fortschritt):
+        neu = echt(datei, fortschritt)
+        try:
+            while not darf.wait(0.05):
+                fortschritt(1)
+        except BaseException:
+            neu.unlink(missing_ok=True)
+            raise
+        return neu
+    ed.reiche_nach = gehalten
     e = app.oeffne(alt)
     yield from warte_auf(lambda: rest(alt, "neu"), 10000)
     e.titel.set_text("Umbenannt")
@@ -1678,23 +1727,48 @@ def medien(app):
     umbenannt = e.p.ordner
     assert not alt.exists() and rest(umbenannt, "traege")
     yield from warte_auf(lambda: rest(umbenannt, "neu") and e.reicht_nach, 5000)
-    e.sichern_unter()
-    yield 400
-    e.dialog.name.set_text("Kopie")
-    e.dialog.emit("response", "ja")
-    yield from warte_auf(lambda: e.p.ordner.name == "Kopie.liflow", 15000)
-    assert rest(umbenannt, "traege") and rest(e.p.ordner, "traege")
+    yield from als_kopie("Kopie")
+    assert rest(umbenannt, "traege") and rest(e.p.ordner, "traege"), ("Original", rest(umbenannt, "*"), "Kopie", rest(e.p.ordner, "*"))
+    darf.set()
+    ed.reiche_nach = echt
     yield from warte_auf(lambda: not rest(e.p.ordner, "traege", "neu"), 20000)
     yield 500
     assert not rest(umbenannt, "neu") and not e.reicht_nach, rest(umbenannt, "*")
-    from liflow import medien as med
-    d = max(e.p.ordner.glob("medien/m*.mp4"), key=lambda x: x.stat().st_mtime)
-    assert med._abstand(d, lambda _p: None) <= 30 * 1280 * 720
+    assert video(e.p.ordner) == (False, True), video(e.p.ordner)
     e.close()
     yield 400
-    # auch das Original holt es beim Öffnen nach
+    # Die Umwandlung wird fertig, während kopiert wird: Beide Videos sind ganz und als unerledigt gemerkt, getauscht wird mittendrin nichts
+    darf.clear()
+    ed.reiche_nach = gehalten
+    e = app.oeffne(umbenannt)
+    yield from warte_auf(lambda: rest(umbenannt, "neu") and e.reicht_nach, 10000)
+    kopiere, mitten = ed.ablegen.kopiere, []
+
+    def langsam(von, nach, fortschritt, ab):
+        def zwischen():
+            if not mitten:
+                darf.set()
+                ende = time.monotonic() + 15
+                while e.wandelt and time.monotonic() < ende:
+                    time.sleep(0.05)
+                time.sleep(1.5)                             # Zeit genug für einen falschen Tausch
+                mitten.append((not e.wandelt, rest(von, "neu"), rest(von, "traege")))
+            return ab()
+        return kopiere(von, nach, fortschritt, zwischen)
+    ed.ablegen.kopiere = langsam
+    yield from als_kopie("Mittendrin")
+    ed.ablegen.kopiere, ed.reiche_nach = kopiere, echt
+    assert len(mitten) == 1 and mitten[0][0] and mitten[0][1] and mitten[0][2], mitten
+    assert e.p.ordner.name == "Mittendrin.liflow" and video(umbenannt) == (True, False), (e.p.ordner, video(umbenannt))
+    yield from warte_auf(lambda: not rest(e.p.ordner, "traege", "neu"), 20000)
+    assert video(e.p.ordner) == (False, True), video(e.p.ordner)
+    e.close()
+    yield 400
+    # Auch das Original holt es beim Öffnen nach. Danach kopiert: keine Marke mehr, und in beiden liegt die fertige Fassung
     e = app.oeffne(umbenannt)
     yield from warte_auf(lambda: not rest(umbenannt, "traege", "neu"), 20000)
+    yield from als_kopie("Danach")
+    assert video(umbenannt) == video(e.p.ordner) == (False, True) and e.p.ordner.name == "Danach.liflow", (video(umbenannt), video(e.p.ordner))
     e.close()
     yield 400
 
@@ -2012,7 +2086,134 @@ def alle(w):
         yield from alle(k)
 
 
+def zeilen(w, titel):
+    """Die sichtbaren Zeilen mit diesen Titeln."""
+    return [z for z in alle(w) if isinstance(z, Adw.ActionRow) and z.get_title() in titel and z.get_mapped()]
+
+
+def volle_platte(app):
+    """9227e31f: Hinweis, solange nichts gesichert ist, Nachfrage beim Schließen, letzter guter Stand."""
+    import errno
+    from unittest import mock
+    from liflow import editor
+    from liflow.projekt import Projekt
+    editor.Editor.NOCHMAL = 1
+    voll = lambda: mock.patch("liflow.projekt.os.fsync", side_effect=OSError(errno.ENOSPC, "voll"))
+    ordner = hilfe.projekt(tr("Urlaub"), schnitt=False)
+    marken = lambda: [m["name"] for m in Projekt(ordner).marken]
+    e = app.oeffne(ordner)
+    yield 900
+    assert not e.hinweisleiste.get_revealed()
+    with voll():
+        e.p.neue_marke(0.5, "Eins")
+        e.geaendert()
+        yield 1700                      # auch der zweite Versuch scheitert
+        assert e.hinweisleiste.get_revealed() and "voll" in e.hinweisleiste.get_title() and not e.hinweisleiste.get_button_label()
+        foto(e, "v1-voll")
+        e.close()
+        yield 600
+        d = e.dialog
+        assert e in app.editoren and e.get_visible() and d.get_default_response() == d.get_close_response() == "offen"
+        foto(e, "v2-nachfrage")
+        d.emit("response", "offen")
+        d.force_close()
+        yield 400
+        assert e in app.editoren and not e.geschlossen
+    yield 1600                          # Platz da: von selbst gesichert
+    assert not e.hinweisleiste.get_revealed() and not e.nochmal and marken() == ["Eins"], marken()
+
+    e.p.neue_marke(1.0, "Zwei")
+    with mock.patch("liflow.projekt.os.fsync", side_effect=OSError(errno.EIO, "kaputt")):
+        e.p.neue_marke(1.5, "Drei")
+        yield 300
+        assert e.hinweisleiste.get_button_label() == tr("Noch einmal")
+        foto(e, "v3-anders")
+        e.close()
+        yield 400
+        d = e.dialog
+        d.emit("response", "zu")
+        d.force_close()
+        yield 900
+        assert e not in app.editoren and e.geschlossen and not e.nochmal
+    assert marken() == ["Eins", "Zwei"], marken()
+
+    (ordner / "projekt.json").write_text("")
+    e = app.oeffne(ordner)
+    yield 900
+    d = e.get_visible_dialog()
+    assert d and "Urlaub" in d.get_heading() and time.strftime("%H:%M", time.localtime((ordner / "projekt.vorige.json").stat().st_mtime)) in d.get_body()
+    assert [m["name"] for m in e.p.marken] == ["Eins"]
+    foto(e, "v4-letzter-stand")
+    d.force_close()
+    e.close()
+    yield 900
+    assert e not in app.editoren
+
+    for n in ("projekt.json", "projekt.vorige.json"):
+        (ordner / n).write_text("x")
+    assert app.oeffne(ordner) is None
+    yield 700
+    foto(app.start, "v5-unlesbar")
+    assert app.frage and "beschädigt" in app.frage.get_body() and (ordner / "projekt.json").read_text() == "x"
+
+
+def doppelt(app):
+    """Karte 4910434a: Während die erste Aufnahme gesichert wird, beginnt in keiner Art eine zweite; die erste öffnet sich, danach geht wieder jede."""
+    from liflow import aufnahme, einstellungen, umgebung
+    from liflow.rettung import ROH
+    laeuft = "import json,sys\ndef sag(a): print(json.dumps({'art': a}), flush=True)\nsag('laeuft')\nfor z in sys.stdin:\n    if z.strip() == 'stopp': sag('sichert')\n    if z.strip() == 'ende': break\nprint(json.dumps({'art': 'fehler', 'fehler': 'Abbruch'}), flush=True)"
+    begonnen, bilder = [], []
+
+    def starte(ordner, *_, **__):
+        ordner.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x480:r=30:d=2", "-pix_fmt", "yuv420p", "-g", "30", "-f", "matroska", ordner / ROH], check=True)
+        begonnen.append((subprocess.Popen([sys.executable, "-c", laeuft], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True), ordner))
+        return begonnen[-1][0]
+    aufnahme.starte_prozess, aufnahme.standbild = starte, lambda g, zeige: bilder.append(g) or zeige(0)
+    einstellungen.WERTE["mikrofon"] = einstellungen.WERTE["kamera"] = False
+    umgebung.frei = lambda *_: 10 * umgebung.MIN_FREI                          # die unsichtbare Sitzung liegt im Arbeitsspeicher
+    arten = ("bildschirm", "fenster", "bereich")
+    for erste in arten:
+        einstellungen.WERTE["quelle"] = erste
+        app.zeige_start()
+        yield 500
+        bilder.clear()
+        app.start.aufnehmen()
+        if erste == "bereich":                  # die Auswahl selbst braucht einen echten Bildschirm: Danach geht es genauso weiter
+            yield from warte_auf(lambda: bilder)
+            app.nimm_auf((0, 0, 200, 100))
+        yield from warte_auf(lambda: app.prozess, 8000)
+        prozess, ordner = begonnen[-1]
+        anzahl = len(begonnen)
+        app.stopp()
+        yield from warte_auf(lambda: app.sichert and app.start and app.start.get_visible(), 8000)
+        bilder.clear()
+        for zweite in arten:
+            einstellungen.WERTE["quelle"] = zweite
+            app.start.knopf.emit("clicked")
+            yield 400
+            assert app.start.stapel.get_visible_child_name() == "start" and not bilder, (erste, zweite, "Countdown oder Auswahl begonnen")
+            app.nimm_auf()                      # ein Countdown oder eine Auswahl von vorher
+            assert len(begonnen) == anzahl and app.prozess is prozess and app.ordner == ordner, (erste, zweite, "zweite Aufnahme begonnen")
+        foto(app.start, f"d-{erste}")
+        prozess.stdin.write("ende\n")
+        prozess.stdin.flush()
+        yield from warte_auf(lambda: app.editor_fuer(ordner), 15000)
+        yield 1500
+        e = app.editor_fuer(ordner)
+        assert app.prozess is None and not app.sichert and e.p.laenge > 1 and app.arbeit == 1, (app.prozess, app.sichert, app.arbeit)
+        if e.get_visible_dialog():
+            e.get_visible_dialog().force_close()
+        e.close()
+        yield 500
+    assert len(begonnen) == 3
+
+
 def main():
+    if os.environ.get("ABLAUF") == "doppelt":
+        laufe(doppelt)
+    if os.environ.get("ABLAUF") == "voll":
+        laufe(volle_platte)
     if os.environ.get("ABLAUF") == "rettung":
         laufe(rettung_ablauf)
     if os.environ.get("ABLAUF") == "immich":

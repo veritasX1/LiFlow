@@ -22,6 +22,7 @@ class Dienst(ThreadingHTTPServer):
 class Nachbau:
     def __init__(self, ordner, jellyfin=False, film=60):
         self.jellyfin, self.anfragen, self.gesendet, self.langsam, self.abbruch, self.zugleich, self.hoechstens = jellyfin, [], 0, 0.0, None, 0, 0
+        self.zaehlt = threading.Lock()
         self.ordner = ordner
         ordner.mkdir(exist_ok=True)
         ff = lambda *a: subprocess.run(["ffmpeg", "-v", "error", "-y", *a], check=True)
@@ -54,6 +55,7 @@ class Nachbau:
                 self.send_header("Content-Type", typ)
                 self.send_header("Content-Length", str(len(daten)))
                 self.end_headers()
+                self.beantwortet()
                 self.wfile.write(daten)
 
             def do_POST(self):
@@ -62,12 +64,20 @@ class Nachbau:
                 self.do_GET()
 
             def do_GET(self):
-                nachbau.zugleich += 1
-                nachbau.hoechstens = max(nachbau.hoechstens, nachbau.zugleich)
+                with nachbau.zaehlt:
+                    self.offen = True
+                    nachbau.zugleich += 1
+                    nachbau.hoechstens = max(nachbau.hoechstens, nachbau.zugleich)
                 try:
                     self.antworte()
                 finally:
-                    nachbau.zugleich -= 1
+                    self.beantwortet()
+
+            def beantwortet(self):
+                """Zählt vor dem letzten Byte ab: Ist es da, darf LiFlow schon das Nächste fragen (Karte 5432daea)."""
+                with nachbau.zaehlt:
+                    nachbau.zugleich -= self.offen
+                    self.offen = False
 
             def antworte(self):
                 z = urllib.parse.urlsplit(self.path)

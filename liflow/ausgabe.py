@@ -223,7 +223,7 @@ def ausgeben(projekt, ziel, groesse="original", fps=60, qp=20, fortschritt=lambd
         teil.replace(ziel)
         fortschritt(1.0)
     except BrokenPipeError:
-        raise RuntimeError(enc.stderr.read().decode()[-400:] or tr("ffmpeg wurde beendet")) from None
+        raise RuntimeError(enc.stderr.read().decode()[-400:] or tr("Die Verarbeitung ist abgebrochen. Versuch es noch einmal.")) from None
     finally:
         if enc and enc.poll() is None:
             enc.kill()
@@ -267,7 +267,7 @@ def _warte(p, weiter):
                 p.communicate()
                 raise Abbruch from None
     if p.returncode:
-        raise RuntimeError(fehler.decode()[-400:] or tr("ffmpeg wurde beendet"))
+        raise RuntimeError(fehler.decode()[-400:] or tr("Die Verarbeitung ist abgebrochen. Versuch es noch einmal."))
 
 
 def _nur_ton(projekt, ziel, bereich, fortschritt):

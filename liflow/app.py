@@ -22,6 +22,7 @@ from . import ablegen, aufnahme, einstellungen, rettung, umgebung  # noqa: E402
 from .bereich import Bereich  # noqa: E402
 from .editor import Editor, in_papierkorb  # noqa: E402
 from .projekt import Projekt  # noqa: E402
+from .hinweis import neuer_hinweis  # noqa: E402
 from .medienfenster import Einstellungen, frage_quellenhinweis  # noqa: E402
 
 ID = "io.github.veritasx1.LiFlow"
@@ -145,17 +146,18 @@ class Start(Adw.ApplicationWindow):
             self.melde(tr("Das Projekt ließ sich nicht in den Papierkorb legen."))
 
     def melde(self, text):
-        self.meldungen.add_toast(Adw.Toast(title=text, timeout=5))
+        self.meldungen.add_toast(neuer_hinweis(text))
 
     def aufnehmen(self):
         app = self.get_application()
+        if app.belegt():
+            return
         if umgebung.frei(umgebung.ablage()) < 2 * umgebung.MIN_FREI:
             self.melde(tr("Zu wenig Speicherplatz für eine Aufnahme."))
         elif einstellungen.WERTE["quelle"] == "bildschirm":
             self.countdown(app.nimm_auf)
         elif einstellungen.WERTE["quelle"] == "fenster":        # GNOME fragt, welches; danach geht es mit dem Countdown weiter
-            if not app.prozess:
-                app.nimm_auf(fenster=True)
+            app.nimm_auf(fenster=True)
         else:
             monitor = self.get_display().get_monitor_at_surface(self.get_surface())
             self.set_opacity(0)             # noch nicht schließen: nur das aktive Fenster darf den Fokus weitergeben
@@ -201,7 +203,7 @@ class App(Adw.Application):
         super().__init__(application_id=ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.prozess = self.start = self.mikrofon = self.offen = self.ziel = self.ordner = None
         self.arbeit = 0                     # Aufnahme, Kopie, Wiederherstellung: Solange endet LiFlow auch ohne Fenster nicht
-        self.pausiert = self.verworfen = False
+        self.pausiert = self.verworfen = self.sichert = False
         self.editoren = []
 
     # ---- Ende: nichts läuft unsichtbar weiter ----
@@ -331,7 +333,16 @@ class App(Adw.Application):
             self.mikrofon.set_state(Gst.State.NULL)
             self.mikrofon = None
 
+    def belegt(self):
+        """Solange eine Aufnahme läuft oder gesichert wird, beginnt keine zweite: LiFlow kennt immer nur eine und wüsste von der anderen nichts mehr."""
+        if self.prozess and self.sichert:
+            self.start.melde(tr("Die Aufnahme wird gesichert …"))
+        return bool(self.prozess)
+
     def nimm_auf(self, bereich=None, fenster=False):
+        if self.prozess:
+            return False
+        self.sichert = False
         self.halte()
         self.ziel, self.verworfen, self.ordner = None, False, None
         try:
@@ -382,6 +393,7 @@ class App(Adw.Application):
             elif m["art"] == "gewaehlt":
                 GLib.idle_add(self.gewaehlt)
             elif m["art"] == "sichert":
+                self.sichert = True
                 GLib.timeout_add(1500, self.zeige_sichern, prozess)
             elif m["art"] in ("pause", "weiter"):
                 GLib.idle_add(self.zeige_pause, m["art"] == "pause")
@@ -428,7 +440,7 @@ class App(Adw.Application):
             m.set_priority(Gio.NotificationPriority.URGENT)         # bleibt stehen, bis es weitergeht
             m.set_default_action("app.pause")
             m.add_button(tr("Fortsetzen"), "app.pause")
-            m.add_button(tr("Aufnahme stoppen"), "app.beenden")
+            m.add_button(tr("Aufnahme beenden"), "app.beenden")
             self.send_notification("pause", m)
         else:
             self.withdraw_notification("pause")
@@ -474,6 +486,7 @@ class App(Adw.Application):
 
     def fertig(self, m):
         """Aufnahmeprozess zu Ende. Ist er abgestürzt oder konnte er nicht fertigstellen, geschieht das hier; erst danach geht es weiter."""
+        self.sichert = True
         try:
             if m["art"] != "fertig" and self.ordner and rettung.hat_bild(self.ordner):
                 m = {"art": "fertig", "fehler": m.get("fehler")}
@@ -530,7 +543,7 @@ class App(Adw.Application):
         threading.Thread(target=arbeite, daemon=True).start()
 
     def weiter_nach_aufnahme(self, m):
-        self.prozess, self.pausiert = None, False
+        self.prozess, self.pausiert, self.sichert = None, False, False
         self.withdraw_notification("pause")
         self.mikrofon_aus()
         ziel, self.ziel = self.ziel, None
@@ -600,6 +613,7 @@ class App(Adw.Application):
         e.present()
         if fragen:
             self.frage = frage_quellenhinweis(e)
+        e.sage_geholt()
         return e
 
     def editor_zu(self, e):
